@@ -1,0 +1,132 @@
+{
+  "requestid": "812345",
+  "maindata": {
+    "field8752": {
+      "value": "MG-20260102-018"
+    },
+    "field9100": {
+      "value": "103",
+      "specialobj": [
+        {
+          "name": "範例科技"
+        }
+      ]
+    },
+    "field8763": {
+      "value": "4"
+    },
+    "field8804": {
+      "value": "1,2,99"
+    },
+    "field8772": {
+      "value": "<p>检查工装</p><p>确认 5 &lt; 10</p>"
+    },
+    "field8773": {
+      "value": "无"
+    },
+    "field8774": {
+      "value": ""
+    },
+    "field26658": {
+      "value": "请先确认接口。"
+    },
+    "field8775": {
+      "value": "未审核"
+    },
+    "field4400": {
+      "value": "",
+      "specialobj": {
+        "filedatas": [
+          {
+            "filename": "圖紙_A.pdf",
+            "size": 1242
+          }
+        ]
+      }
+    },
+    "field4000": {
+      "value": "代号 U"
+    },
+    "field2999": {
+      "value": "1.2 A"
+    }
+  },
+  "tableInfo": {
+    "main": {
+      "fieldinfomap": {
+        "8752": {
+          "fieldid": "8752",
+          "fieldlabel": "评审单号",
+          "htmltype": "1",
+          "isdetail": 0
+        },
+        "9100": {
+          "fieldid": "9100",
+          "fieldlabel": "客户",
+          "htmltype": "3",
+          "isdetail": 0
+        },
+        "8763": {
+          "fieldid": "8763",
+          "fieldlabel": "主机形式",
+          "htmltype": "5",
+          "isdetail": 0
+        },
+        "8804": {
+          "fieldid": "8804",
+          "fieldlabel": "测试功能",
+          "htmltype": "5",
+          "isdetail": 0
+        },
+        "8772": {
+          "fieldid": "8772",
+          "fieldlabel": "电气负责人意见",
+          "htmltype": "2",
+          "isdetail": 0
+        },
+        "8773": {
+          "fieldid": "8773",
+          "fieldlabel": "结构负责人意见",
+          "htmltype": "2",
+          "isdetail": 0
+        },
+        "8774": {
+          "fieldid": "8774",
+          "fieldlabel": "软件负责人意见",
+          "htmltype": "2",
+          "isdetail": 0
+        },
+        "26658": {
+          "fieldid": "26658",
+          "fieldlabel": "产品负责人意见",
+          "htmltype": "2",
+          "isdetail": 0
+        },
+        "8775": {
+          "fieldid": "8775",
+          "fieldlabel": "订单组长二次审核",
+          "htmltype": "2",
+          "isdetail": 0
+        },
+        "4400": {
+          "fieldid": "4400",
+          "fieldlabel": "技术附件",
+          "htmltype": "1",
+          "isdetail": 0
+        },
+        "4000": {
+          "fieldid": "4000",
+          "fieldlabel": "申请人",
+          "htmltype": "1",
+          "isdetail": 0
+        },
+        "2999": {
+          "fieldid": "2999",
+          "fieldlabel": "测试参数",
+          "htmltype": "1",
+          "isdetail": 0
+        }
+      }
+    }
+  }
+}

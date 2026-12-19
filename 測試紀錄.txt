@@ -1,0 +1,55 @@
+﻿AIOA 1.0   建置及測試摘要
+Windows x64 EXE 以 MinGW-w64 GCC 14.2 交叉編譯，連結 Qt 6.8.2 動態函式庫。
+靜態檢查涵蓋兩個 EXE、12 個 DLL，套件內程式庫的 7416 個匯入符號均能對應匯出符號。
+離屏測試使用 Linux、Qt 6.8.2 及本機迴路虛構 OA。36 項資料及網路檢查、12 項介面檢查通過。
+沒有在原生 Windows、企業域內 SMB 伺服器或真實泛微 OA 上執行。
+Windows 認證管理員、Schannel、CNG 登入及實際網路政策仍需在目標環境驗收。
+
+1: PASS  original OA option dictionaries
+1: PASS  loadForm id and customer from browser control
+1: PASS  selection codes and unknown values
+1: PASS  five roles and HTML conversion
+1: PASS  exclusions and attachment filename
+1: PASS  AI export excludes placeholder targets
+1: PASS  list-shaped tableInfo
+1: PASS  mismatched form id rejected
+1: PASS  exact lookup across nested rows
+1: PASS  no fuzzy record selection
+1: PASS  ambiguous id rejected
+1: PASS  single row without mark
+1: PASS  batch fills vacancies only
+1: PASS  batch leaves occupied roles unchanged
+1: PASS  temporary workspace
+1: PASS  independent clients see one imported record
+1: PASS  duplicates preserved
+1: PASS  stale concurrent writer blocked
+1: PASS  OA refresh preserves initial import and assignments
+1: PASS  personal tasks, role completion and overdue flag
+1: PASS  one person per role
+1: PASS  request id collision blocked
+1: PASS  both roles complete
+1: PASS  only selected records exported
+1: PASS  round trip backup with assignments
+1: PASS  training JSONL omits assignees and empty rows
+1: PASS  damaged record reported
+1: PASS  corrupt data never overwritten
+1: PASS  RSA randomized padding and suffix
+1: PASS  oversize credentials rejected
+1: PASS  validate origin
+1: PASS  mock OA interactive captcha and RSA login
+1: PASS  monitor to datas to loadForm with exact id
+1: PASS  cookie continuity, query timeout retry, re-login and replay once
+1: PASS  direct numeric requestid
+1: PASS  permanent 401 stops after one retry
+2: PASS  isolated UI test workspace
+2: PASS  table loads on worker thread
+2: PASS  live search
+2: PASS  clear search
+2: PASS  personal filter available
+2: PASS  personal filter
+2: PASS  activate batch assignment
+2: PASS  batch writes and re-reads on UI thread
+2: PASS  batch retains pre-assigned owners
+2: PASS  single-record edit
+2: PASS  edit persists and reloads
+2: PASS  Qt window renders

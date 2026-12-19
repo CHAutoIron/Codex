@@ -1,0 +1,12 @@
+AIOA 1.0 third-party components
+
+The Windows build loads unmodified Qt 6.8.2 shared libraries and plugins (Qt Core, GUI, Widgets, Network, Windows platform, image formats and Schannel) from the Qt Project MinGW distribution under the LGPL v3. Qt is copyright The Qt Company Ltd. and other contributors. The libraries may be replaced by compatible versions. No restriction is imposed on modifying those libraries or reverse engineering for debugging such modifications.
+LGPL-3 and GPL-3 are included here, with upstream component metadata and attribution notices. Qt Base source for this version is available at
+https://download.qt.io/archive/qt/6.8/6.8.2/submodules/qtbase-everywhere-src-6.8.2.tar.xz
+https://code.qt.io/cgit/qt/qtbase.git/tree/?h=v6.8.2
+
+The GCC 14.2 MinGW-w64 x86_64 runtime DLLs use the applicable GCC Runtime Library Exception and MinGW-w64 licenses. See gcc-runtime.txt and mingw-w64.txt. Debug symbols were stripped for packaging.
+https://gcc.gnu.org/releases.html
+https://www.mingw-w64.org/
+
+The source package contains the application source code and build instructions. The OA-specific option dictionaries are from the supplied internal Python source. Treat them as internal material.
