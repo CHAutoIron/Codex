@@ -1,6 +1,6 @@
 #include "window.h"
 #include "dialogs.h"
-#include "security.h"
+#include "endpoints.h"
 
 namespace {
 QFrame *panel() {
@@ -19,31 +19,36 @@ QStringList idsOf(const QList<Record> &items) {
         out << r.id;
     return out;
 }
+QString detailRow(const QString &key, const QJsonValue &value) {
+    auto v = joinValue(value);
+    if (v.isEmpty())
+        v = "尚未填写";
+    return "<p style='font-size:12px;color:#667891;margin:12px 0 3px 0'>" + html(key) +
+           "</p><p style='font-size:14px;color:#172d4c;margin:0 0 12px 0'>" + html(v) + "</p>";
+}
 QString detailHtml(const QJsonObject &obj, QString empty) {
     QString out;
-    for (auto it = obj.begin(); it != obj.end(); ++it) {
-        auto v = joinValue(it.value());
-        if (v.isEmpty())
-            v = "尚未填寫";
-        out += "<p style='font-size:12px;color:#667891;margin:12px 0 3px 0'>" + html(it.key()) +
-               "</p><p style='font-size:14px;color:#172d4c;margin:0 0 12px 0'>" + html(v) + "</p>";
-    }
+    for (auto it = obj.begin(); it != obj.end(); ++it)
+        out += detailRow(it.key(), it.value());
     return out.isEmpty() ? "<p style='color:#65768e'>" + empty + "</p>" : out;
 }
 } // namespace
-Window::Window(Fields f, QString home, bool isDemo) : local(home), store(f), demo(isDemo) {
-    dir = demo ? local : cfg.value("path", local).toString();
-    me = demo ? "林予安"
-              : cfg.value("me", qEnvironmentVariable("USERNAME", qEnvironmentVariable("USER", "本機使用者")))
-                    .toString();
-    members = cfg.value("members").toStringList();
-    cols = demo ? QStringList{} : cfg.value("columns").toStringList();
-    if (cols.isEmpty() || cols.first() != "評審單號")
-        cols = Record::columns().mid(0, 6);
+Window::Window(Fields f, QString home, bool isDemo)
+    : local(home), store(std::make_shared<Store>(f)), demo(isDemo) {
+    dir = demo ? local : cfg.value("path").toString();
+    if (dir.isEmpty()) {
+#ifdef Q_OS_WIN
+        dir = Endpoints::defaultWorkspace();
+#else
+        dir = local;
+#endif
+    }
+    me = demo ? "林予安" : QString();
+    cols = Record::columns().mid(0, 6);
     worker->moveToThread(&io);
     connect(&io, &QThread::finished, worker, &QObject::deleteLater);
     io.start();
-    setWindowTitle(demo ? "AIOA  ·  範例工作區" : "AIOA  ·  評審工作台");
+    setWindowTitle(demo ? "AIOA · 智能自动化办公（示例）" : "AIOA · 智能自动化办公");
     controls();
     resize(QSize(1360, 835).boundedTo(screen()->availableGeometry().size() - QSize(30, 65)));
     setMinimumSize(925, 550);
@@ -55,13 +60,16 @@ Window::Window(Fields f, QString home, bool isDemo) : local(home), store(f), dem
     oa.captcha = [this](QByteArray b) { return Dialogs::captcha(this, b); };
     if (!demo && QSystemTrayIcon::isSystemTrayAvailable()) {
         tray = new QSystemTrayIcon(brand(), this);
-        tray->setToolTip("AIOA 評審工作台");
+        tray->setToolTip("AIOA · 智能自动化办公");
         tray->show();
         auto mine = [this] {
             showNormal();
             raise();
             activateWindow();
-            group->button(4)->click();
+            if (trayMail && !userId.isEmpty())
+                openInbox();
+            else
+                openMyTasks();
         };
         connect(tray, &QSystemTrayIcon::messageClicked, this, mine);
         connect(tray, &QSystemTrayIcon::activated, this, [mine](QSystemTrayIcon::ActivationReason reason) {
@@ -70,113 +78,117 @@ Window::Window(Fields f, QString home, bool isDemo) : local(home), store(f), dem
         });
     }
     connect(&timer, &QTimer::timeout, this, [this] {
-        if (!working && !oa.busy() && !batch && !QApplication::activeModalWidget())
+        checkMailbox();
+        if (!working && !scan.busy() && !downloading && !oa.busy() && !batch &&
+            !QApplication::activeModalWidget())
             reload();
     });
     timer.start(12000);
     status();
     reload(true);
 }
+void Window::stopReads() {
+    timer.stop();
+    scan.cancel();
+    mailRead.cancel();
+}
 Window::~Window() {
+    stopReads();
     io.quit();
     io.wait();
 }
 void Window::closeEvent(QCloseEvent *ev) {
-    if (working || batch || oa.busy()) {
-        message("尚有操作進行中，請先停止查詢或等候儲存完成。");
+    if (working) {
+        closeAfterSave = true;
+        message("正在处理数据，完成后将自动关闭。");
         ev->ignore();
         return;
     }
+    closing = true;
+    stopReads();
+    stopping = true;
+    if (downloading) {
+        downloading->disconnect(this);
+        downloading->abort();
+        downloading->deleteLater();
+        downloading.clear();
+    }
+    oa.shutdown();
+    if (tray)
+        tray->hide();
     if (!demo) {
         cfg.setValue("geometry", saveGeometry());
         cfg.setValue("split", split->saveState());
-        cfg.setValue("header", table->horizontalHeader()->saveState());
+        cfg.setValue(columnGroup + "/header", table->horizontalHeader()->saveState());
     }
     ev->accept();
 }
-void Window::controls() {
-    auto root = new QWidget;
-    root->setObjectName("body");
-    setCentralWidget(root);
-    auto outer = new QVBoxLayout(root);
-    outer->setSpacing(0);
-    outer->setContentsMargins(0, 0, 0, 0);
-    auto top = new QWidget;
-    top->setObjectName("top");
-    auto nav = new QHBoxLayout(top);
-    nav->setContentsMargins(24, 13, 24, 13);
-    nav->setSpacing(12);
-    auto logo = new QLabel;
-    logo->setPixmap(brand().pixmap(35, 35));
-    nav->addWidget(logo);
-    nav->addWidget(label("AIOA", "brand"));
-    nav->addSpacing(4);
-    nav->addWidget(label("評審工作台", "subtitle"));
-    nav->addStretch();
-    if (demo)
-        nav->addWidget(label("範例模式 · 結束後清除", "warning"));
-    nav->addWidget(notice);
-    nav->addWidget(auth);
-    nav->addSpacing(8);
-    nav->addWidget(identity);
-    outer->addWidget(top);
-    auto body = new QVBoxLayout;
-    body->setContentsMargins(23, 20, 23, 11);
-    body->setSpacing(13);
-    outer->addLayout(body, 1);
+QWidget *Window::reviewPage() {
+    auto page = new QWidget;
+    auto body = new QVBoxLayout(page);
+    body->setContentsMargins(23, 12, 23, 10);
+    body->setSpacing(9);
+    // 将两行工具栏与各自的面板放入同一分隔区，拖动分隔线时仍对齐。
+    auto column = [this](QHBoxLayout *top, QHBoxLayout *bottom, QWidget *panel) {
+        auto box = new QWidget;
+        auto layout = new QVBoxLayout(box);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(9);
+        for (auto row : {top, bottom}) {
+            auto slot = new QWidget;
+            slot->setFixedHeight(40);
+            row->setContentsMargins(0, 0, 0, 0);
+            slot->setLayout(row);
+            layout->addWidget(slot);
+        }
+        layout->addWidget(panel, 1);
+        split->addWidget(box);
+    };
+    peopleBar->hide();
+    auto categoriesRow = reviewActions();
+    auto filtersRow = reviewFilters();
+    column(categoriesRow, filtersRow, reviewList());
+    auto searches = new QHBoxLayout;
+    searches->setSpacing(8);
+    searches->addWidget(business, 2);
+    searches->addWidget(search, 3);
+    ownerSlot->addWidget(peopleBar, 1);
+    column(ownerSlot, searches, reviewDetails());
+    split->setHandleWidth(15);
+    split->setChildrenCollapsible(false);
+    split->setStretchFactor(0, 1);
+    split->setStretchFactor(1, 0);
+    split->setSizes({910, 380});
+    body->addWidget(split, 1);
+    connect(edit, &QPushButton::clicked, this, [this] { editRecord(false); });
+    connect(table, &QTableView::clicked, this, [this] {
+        if (!changePanel->isHidden())
+            tabs->setCurrentIndex(4);
+    });
+    connect(table, &QTableView::doubleClicked, this, [this] { editRecord(false); });
+    connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { showDetails(); });
+    connect(table->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { showDetails(); });
+    connect(copy, &QPushButton::clicked, this, [this] {
+        QApplication::clipboard()->setText(number->text());
+        message("已复制评审单号。");
+    });
+    bindReviewShortcuts(page);
+    pages->setCurrentIndex(1);
+    showDetails();
+    return page;
+}
+
+QHBoxLayout *Window::reviewActions() {
     auto head = new QHBoxLayout;
-    head->setSpacing(10);
-    head->addWidget(label("評審資料庫", "title"));
-    head->addWidget(total);
-    head->addSpacing(6);
-    head->addWidget(location);
+    head->setSpacing(7);
+    addCategories(head);
     head->addStretch();
-    refresh->setToolTip("重新擷取選取項目的 OA 需求及意見");
-    head->addWidget(refresh);
-    head->addWidget(exportBtn);
-    auto add = button("新增評審  ▾", "plus", "primary");
-    head->addWidget(add);
-    body->addLayout(head);
-    auto menu = new QMenu(add);
-    add->setMenu(menu);
-    menu->addAction("從 OA 查詢單號…", this,
-                    [this] {
-                        if (!ready())
-                            return;
-                        auto ids = Dialogs::numbers(this);
-                        if (!ids.isEmpty())
-                            ensureLogin([this, ids] { start(ids); });
-                    })
-        ->setEnabled(!demo);
-    menu->addAction("手動新增與指派…", this, [this] { editRecord(true); });
-    menu->addAction("匯入 JSON / JSONL…", this, [this] { importFile(); });
-    auto ex = new QMenu(exportBtn);
-    exportBtn->setMenu(ex);
-    ex->addAction("選取記錄 · 完整 JSON", this, [this] { exportSelected(false); });
-    ex->addAction("有效訓練樣本 · JSONL", this, [this] { exportSelected(true); });
-    connect(refresh, &QPushButton::clicked, this, [this] {
-        if (!ready())
-            return;
-        auto ids = idsOf(selected());
-        if (!ids.isEmpty())
-            ensureLogin([this, ids] { start(ids); });
-    });
-    connect(auth, &QPushButton::clicked, this, [this] {
-        if (!ready())
-            return;
-        if (oa.online()) {
-            oa.logout();
-            status();
-            message("已清除本次 OA 工作階段。");
-        } else
-            login();
-    });
-    connect(identity, &QPushButton::clicked, this, [this] { configure(); });
-    auth->setEnabled(!demo);
-    if (demo)
-        identity->setEnabled(false);
+    return head;
+}
+
+QHBoxLayout *Window::reviewFilters() {
     auto tools = new QHBoxLayout;
-    tools->setSpacing(3);
+    tools->setSpacing(2);
     for (int i = 0; i < views().size(); i++) {
         auto b = button(views()[i], "", "pill");
         b->setCheckable(true);
@@ -185,27 +197,40 @@ void Window::controls() {
         if (i == 0)
             b->setChecked(true);
     }
+    tools->addSpacing(4);
+    columns->setStyleSheet("padding:6px 7px;");
+    kindFilter->setStyleSheet("padding:6px 6px;font-size:13px;");
+    tools->addWidget(columns);
+    tools->addWidget(kindFilter);
     tools->addStretch();
-    search->setPlaceholderText("搜尋單號、客戶、負責人或內容");
+    kindFilter->setToolTip("切换需求类型，全部 → 绕组 → 动态 → 全部");
+    connect(kindFilter, &QPushButton::clicked, this, [this] {
+        filter.kind = filter.kind.isEmpty() ? "绕组" : filter.kind == "绕组" ? "动态" : "";
+        kindFilter->setText("类型 · " + (filter.kind.isEmpty() ? QString("全部") : filter.kind));
+        updateCounts();
+        filterNow();
+    });
+    search->setObjectName("guideSearch");
+    search->setPlaceholderText("搜索内容");
+    search->setToolTip("搜索单号、客户、负责人或内容");
     search->setMinimumWidth(165);
-    search->setMaximumWidth(305);
     search->setClearButtonEnabled(true);
     search->addAction(glyph("search"), QLineEdit::LeadingPosition);
-    tools->addWidget(search, 4);
-    tools->addSpacing(6);
-    auto columns = button("欄位", "columns");
-    tools->addWidget(columns);
-    body->addLayout(tools);
+    tools->setContentsMargins(0, 0, 0, 0);
     connect(columns, &QPushButton::clicked, this, [this] {
         if (!ready())
             return;
-        if (Dialogs::columns(this, cols, model.items)) {
-            if (!demo) {
-                cfg.setValue("columns", cols);
-                cfg.remove("header");
-            }
-            auto current = model.items;
-            updateRows(current);
+        QList<Record> source;
+        const auto type = ReviewType(categories->checkedId());
+        for (const auto &record : std::as_const(model.items)) {
+            const bool production = reviewType(record.id) == ReviewType::Production;
+            if (type == ReviewType::All || (type == ReviewType::Production) == production)
+                source << record;
+        }
+        if (Dialogs::columns(this, cols, source, defaultColumns(), admin, type == ReviewType::Production)) {
+            cfg.setValue(columnGroup + "/columns", cols);
+            cfg.remove(columnGroup + "/header");
+            updateRows(workspaceRows);
             setColumns(false);
         }
     });
@@ -215,6 +240,10 @@ void Window::controls() {
     connect(search, &QLineEdit::textChanged, this, [delay] { delay->start(); });
     connect(delay, &QTimer::timeout, this, &Window::filterNow);
     connect(group, &QButtonGroup::idClicked, this, [this] { filterNow(); });
+    return tools;
+}
+
+QWidget *Window::reviewList() {
     auto left = panel();
     left->setMinimumWidth(510);
     auto library = new QVBoxLayout(left);
@@ -254,57 +283,55 @@ void Window::controls() {
     auto mark = label("");
     mark->setPixmap(brand().pixmap(50, 50));
     center->addWidget(mark, 0, Qt::AlignCenter);
-    center->addWidget(label("建立你的第一筆評審", "heading"), 0, Qt::AlignCenter);
-    center->addWidget(label("從 OA 輸入單號，或先手動建立記錄並指派指南。", "muted"), 0, Qt::AlignCenter);
-    auto row = new QHBoxLayout;
-    auto manual = button("手動建立", "plus");
-    row->addWidget(manual);
-    auto sample = button("開啟範例工作區", "folder", "accent");
-    row->addWidget(sample);
-    sample->setVisible(!demo);
-    connect(manual, &QPushButton::clicked, this, [this] { editRecord(true); });
-    connect(sample, &QPushButton::clicked, this,
-            [] { QProcess::startDetached(QCoreApplication::applicationFilePath(), {"--demo"}); });
-    center->addLayout(row);
+    center->addWidget(emptyTitle, 0, Qt::AlignCenter);
+    center->addWidget(emptyHint, 0, Qt::AlignCenter);
+    emptyHint->hide();
     pages->addWidget(empty);
-    auto zero = label("沒有符合的評審，請調整關鍵字或篩選條件。", "muted");
+    auto zero = label("没有符合的评审，请调整关键字或筛选条件。", "muted");
     zero->setAlignment(Qt::AlignCenter);
     pages->addWidget(zero);
     library->addWidget(pages, 1);
     library->addWidget(rule());
     auto foot = new QHBoxLayout;
     foot->setContentsMargins(15, 10, 15, 10);
+    foot->addWidget(location);
+    foot->addSpacing(10);
     foot->addWidget(summary);
     foot->addStretch();
-    foot->addWidget(label("雙擊編輯分工    Ctrl / Shift 多選", "tiny"));
+    foot->addWidget(roleHint);
     library->addLayout(foot);
+    return left;
+}
+
+QWidget *Window::reviewDetails() {
     auto right = panel();
-    right->setMinimumWidth(302);
+    right->setMinimumWidth(347);
     auto detail = new QVBoxLayout(right);
-    detail->setContentsMargins(19, 15, 19, 12);
-    detail->setSpacing(9);
+    detail->setContentsMargins(15, 15, 15, 12);
+    detail->setSpacing(6);
     auto name = new QHBoxLayout;
     name->addWidget(number, 1);
     name->addWidget(copy);
     detail->addLayout(name);
+    number->setWordWrap(true);
     number->setTextInteractionFlags(Qt::TextSelectableByMouse);
     customer->setWordWrap(true);
     customer->setMaximumHeight(58);
     customer->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    copy->setToolTip("複製評審單號");
+    copy->setToolTip("复制评审单号");
     detail->addWidget(customer);
-    detail->addWidget(date);
-    detail->addSpacing(4);
     detail->addWidget(rule());
     auto tasks = new QHBoxLayout;
     tasks->addWidget(label("指南分工", "subtitle"));
     tasks->addStretch();
     tasks->addWidget(edit);
+    tasks->addWidget(notify);
+    connect(notify, &QPushButton::clicked, this, [this] { notifyOwners(); });
     detail->addLayout(tasks);
     owners->setTextFormat(Qt::RichText);
     owners->setWordWrap(true);
     owners->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    owners->setMaximumHeight(135);
+    owners->setMaximumHeight(165);
     detail->addWidget(owners);
     for (auto b : {demand, opinions, history}) {
         b->setOpenExternalLinks(false);
@@ -312,54 +339,61 @@ void Window::controls() {
         b->setFrameShape(QFrame::NoFrame);
         b->document()->setDocumentMargin(1);
     }
-    tabs->addTab(demand, "需求資料");
-    tabs->addTab(opinions, "評審意見");
-    tabs->addTab(history, "歷程");
+    tabs->addTab(demand, "需求数据");
+    tabs->addTab(opinions, "评审意见");
+    auto filePage = new QWidget;
+    auto fileLayout = new QVBoxLayout(filePage);
+    fileLayout->setContentsMargins(0, 8, 0, 0);
+    files->setWordWrap(true);
+    files->setTextElideMode(Qt::ElideMiddle);
+    fileLayout->addWidget(files);
+    fileLayout->addWidget(viewFile);
+    connect(viewFile, &QPushButton::clicked, this, &Window::openFile);
+    connect(files, &QListWidget::itemDoubleClicked, this, [this] { openFile(); });
+    tabs->addTab(filePage, "附件");
+    tabs->addTab(history, "历程");
+    auto notePage = new QWidget;
+    auto noteLayout = new QVBoxLayout(notePage);
+    noteLayout->setContentsMargins(0, 8, 0, 0);
+    noteView->setObjectName("noteContents");
+    noteView->setReadOnly(true);
+    noteView->setPlaceholderText("暂无备注，所有成员均可编辑。");
+    auto noteLine = new QHBoxLayout;
+    noteLine->addWidget(noteView, 1);
+    noteLine->addWidget(noteEdit, 0, Qt::AlignTop);
+    noteLayout->addLayout(noteLine, 1);
+    connect(noteEdit, &QPushButton::clicked, this, &Window::editNote);
+    auto options = new QVBoxLayout(changePanel);
+    options->setContentsMargins(0, 0, 0, 0);
+    options->setSpacing(6);
+    options->addWidget(compare);
+    connect(compare, &QPushButton::clicked, this, [this] { tabs->setCurrentWidget(opinions); });
+    options->addWidget(reopen);
+    options->addWidget(remind);
+    connect(reopen, &QPushButton::clicked, this, &Window::reopenGuide);
+    connect(remind, &QPushButton::clicked, this, [this] { notifyOwners(true); });
+    noteLayout->addWidget(changePanel);
+    noteView->setMinimumHeight(46);
+    auto scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(notePage);
+    scroll->setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget {background:white;}");
+    tabs->addTab(scroll, "备注内容");
     detail->addWidget(tabs, 1);
-    split->setHandleWidth(15);
-    split->setChildrenCollapsible(false);
-    split->addWidget(left);
-    split->addWidget(right);
-    split->setStretchFactor(0, 1);
-    split->setStretchFactor(1, 0);
-    split->setSizes({910, 380});
-    body->addWidget(split, 1);
-    auto bottom = new QHBoxLayout;
-    feedback->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    bottom->addWidget(feedback, 1);
-    bottom->addWidget(cancel);
-    cancel->hide();
-    auto rescan = button("重新整理", "refresh", "flat");
-    rescan->setToolTip("重新讀取工作區  F5");
-    bottom->addWidget(rescan);
-    body->addLayout(bottom);
-    connect(cancel, &QPushButton::clicked, this, [this] {
-        stopping = true;
-        oa.cancel();
-        status();
-    });
-    connect(rescan, &QPushButton::clicked, this, [this] {
-        if (ready())
-            reload(true);
-    });
-    connect(edit, &QPushButton::clicked, this, [this] { editRecord(false); });
-    connect(table, &QTableView::doubleClicked, this, [this] { editRecord(false); });
-    connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { showDetails(); });
-    connect(table->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { showDetails(); });
-    connect(copy, &QPushButton::clicked, this, [this] {
-        QApplication::clipboard()->setText(number->text());
-        message("已複製評審單號。");
-    });
-    auto shortcut = [this](QKeySequence key, std::function<void()> fn) {
-        auto s = new QShortcut(key, this);
+    return right;
+}
+
+void Window::bindReviewShortcuts(QWidget *page) {
+    auto shortcut = [this, page](QKeySequence key, std::function<void()> fn) {
+        auto s = new QShortcut(key, page);
+        s->setContext(Qt::WindowShortcut);
         connect(s, &QShortcut::activated, this, fn);
     };
     shortcut(QKeySequence::Find, [this] {
         search->setFocus();
         search->selectAll();
     });
-    shortcut(QKeySequence::New, [this] { editRecord(true); });
-    shortcut(QKeySequence("Ctrl+E"), [this] { exportSelected(false); });
     shortcut(QKeySequence("F5"), [this] {
         if (ready())
             reload(true);
@@ -367,17 +401,51 @@ void Window::controls() {
     shortcut(QKeySequence("F2"), [this] { editRecord(false); });
     auto cp = new QShortcut(QKeySequence::Copy, table);
     cp->setContext(Qt::WidgetShortcut);
-    connect(cp, &QShortcut::activated, this,
-            [this] { QApplication::clipboard()->setText(idsOf(selected()).join('\n')); });
-    pages->setCurrentIndex(1);
-    showDetails();
+    connect(cp, &QShortcut::activated, this, [this] {
+        QStringList numbers;
+        for (const auto &row : selected()) {
+            const auto mark = row.reviewNumber();
+            if (!mark.isEmpty())
+                numbers << mark;
+        }
+        if (!numbers.isEmpty())
+            QApplication::clipboard()->setText(numbers.join('\n'));
+    });
+}
+
+QStringList Window::defaultColumns() const {
+    auto out = Record::columns().mid(0, 6);
+    out << "需求类型";
+    const auto type = ReviewType(categories->checkedId());
+    if (type == ReviewType::Production)
+        return Record::productionDefaults();
+    if (type != ReviewType::All) {
+        out << "订单数量" << "订单状态" << "指南最晚下发日期";
+        if (admin)
+            out << "订单金额";
+    }
+    return out;
 }
 void Window::setColumns(bool restore) {
     const QList<int> widths = {161, 170, 103, 108, 108, 118, 116, 99, 154, 150};
-    for (int i = 0; i < cols.size(); ++i)
-        table->setColumnWidth(i, widths.value(Record::columns().indexOf(cols[i]), 150));
-    if (restore && !cfg.value("header").toByteArray().isEmpty())
-        table->horizontalHeader()->restoreState(cfg.value("header").toByteArray());
+    const bool production = ReviewType(categories->checkedId()) == ReviewType::Production;
+    static const QHash<QString, int> productionWidths{{"评审单号", 186},         {"是否已升级指南", 144},
+                                                      {"指南或方案缺陷类", 165}, {"设计问题描述（汇总）", 242},
+                                                      {"指南漏料", 108},         {"设计缺陷", 108},
+                                                      {"结构责任人", 120},       {"电气责任人", 120},
+                                                      {"工艺要求处理措施", 235}, {"要求完成时间", 144}};
+    auto header = table->horizontalHeader();
+    header->setStretchLastSection(false);
+    for (int i = 0; i < cols.size(); ++i) {
+        int width = widths.value(Record::columns().indexOf(cols[i]), 150);
+        table->setColumnWidth(i, production ? productionWidths.value(cols[i], width) : width);
+    }
+    auto state = cfg.value(columnGroup + "/header").toByteArray();
+    if (!restore || state.isEmpty() || !header->restoreState(state)) {
+        for (int i = 0; i < header->count(); ++i)
+            if (header->visualIndex(i) != i)
+                header->moveSection(header->visualIndex(i), i);
+    }
     table->horizontalHeader()->setStretchLastSection(true);
 }
 QList<Record> Window::selected() const {
@@ -392,33 +460,67 @@ QList<Record> Window::selected() const {
 void Window::showDetails() {
     auto rows = selected();
     int n = int(rows.size());
-    summary->setText(QString("顯示 %1 筆    已選 %2 筆").arg(filter.rowCount()).arg(n));
-    edit->setEnabled(n > 0);
-    edit->setText(n > 1 ? QString("批次指派 (%1)").arg(n) : QString("編輯分工"));
-    exportBtn->setEnabled(n > 0);
-    refresh->setEnabled(n > 0 && !demo);
+    summary->setText(QString("显示 %1 条    已选 %2 条").arg(filter.rowCount()).arg(n));
+    edit->setEnabled(admin && n > 0);
+    noteEdit->setEnabled(n == 1);
+    const bool pending = n == 1 && !GuideNotice::pending(rows.first()).isEmpty();
+    notify->setEnabled(admin && pending && !demo);
+    notify->setToolTip(demo      ? "示例模式不发送站内消息"
+                       : pending ? "预览并通知尚未完成指南的负责人"
+                                 : "请选择一条已指派且尚未完成的评审");
+    edit->setText(n > 1 ? QString("批量指派 (%1)").arg(n) : QString("编辑分工"));
+    const bool changed = n == 1 && rows.first().hasChanges();
+    const bool newlyVisible = changed && changePanel->isHidden();
+    changePanel->setVisible(changed);
+    reopen->setEnabled(changed && admin);
+    remind->setEnabled(changed && admin && !demo);
+    if (changed) {
+        const auto &record = rows.first();
+        if (number->text() != record.id || newlyVisible)
+            tabs->setCurrentIndex(4);
+        compare->setText(record.changeTitle() + "已变更 · 查看对比");
+        compare->setToolTip("点击查看变更前后的评审意见");
+    }
+    files->clear();
+    tabs->setTabText(2, "附件");
+    viewFile->setEnabled(false);
     copy->setEnabled(n > 0);
     if (rows.isEmpty()) {
-        number->setText("評審詳情");
-        customer->setText("尚未選取評審");
-        date->clear();
-        owners->setText("選取左側記錄即可檢視分工。");
+        number->setText("指南详情");
+        customer->setText("尚未选择评审");
+        owners->setText("选择左侧记录即可查看分工。");
         demand->clear();
         opinions->clear();
         history->clear();
+        noteView->clear();
         return;
     }
     auto r = rows.first();
     auto i = table->currentIndex();
     if (i.isValid() && table->selectionModel()->isSelected(i))
         r = model.items.at(filter.mapToSource(i).row());
-    number->setText(r.id);
-    customer->setText(r.customer.isEmpty() ? "未提供客戶名稱" : r.customer);
+    for (const auto &f : r.attachments) {
+        auto item = new QListWidgetItem(f.name + (f.size.isEmpty() ? QString() : "  ·  " + f.size), files);
+        item->setToolTip(f.name.toHtmlEscaped());
+    }
+    tabs->setTabText(2, QString("附件 %1").arg(r.attachments.size()));
+    if (files->count()) {
+        files->setCurrentRow(0);
+        viewFile->setEnabled(n == 1 && !demo);
+        viewFile->setText(n == 1 ? "查看附件" : "请单选一条指南");
+    } else
+        viewFile->setText(reviewType(r.id) == ReviewType::Production ? "暂无附件" : "暂无附件，可更新评审");
+    noteView->setPlainText(r.note);
+    const auto mark = r.reviewNumber();
+    number->setText(mark.isEmpty() ? "未提供评审单号" : mark);
+    number->setToolTip(html(mark));
+    copy->setEnabled(!mark.isEmpty());
+    customer->setText(r.customer.isEmpty() ? "未提供客户名称" : r.customer);
     customer->setToolTip(html(r.customer));
-    date->setText("匯入於 " + localTime(r.imported) +
-                  (r.requestId.isEmpty() ? QString() : "   ·   ID " + r.requestId));
+    const auto date =
+        "导入于 " + localTime(r.imported) + (r.requestId.isEmpty() ? QString() : "   ·   ID " + r.requestId);
     auto person = [](QString role, QString value, bool done) {
-        return "<tr><td width='21%' style='color:#617289'>" + role + "</td><td width='50%'><b>" +
+        return "<tr><td style='color:#617289'>" + role + "</td><td><b>" +
                (value.isEmpty() ? QString("未指派") : html(value)) +
                "</b></td><td align='right' style='color:" +
                QString(done              ? "#08815e"
@@ -427,19 +529,46 @@ void Window::showDetails() {
                "'>" +
                (done              ? "已完成"
                 : value.isEmpty() ? "待指派"
-                                  : "編寫中") +
+                                  : "编写中") +
                "</td></tr>";
     };
-    auto line = "<table width='100%' cellspacing='0' cellpadding='4'>" + person("電氣", r.electric, r.eDone) +
-                person("結構", r.mechanical, r.mDone) + "</table>";
+    const auto manager = r.businessManager();
+    auto line =
+        QString("<table width='100%' cellspacing='0' cellpadding='4'>"
+                "<tr><td width='74' style='color:#617289'>业务经理</td><td colspan='2'><b>%1</b></td></tr>")
+            .arg(manager.isEmpty() ? "—" : html(manager)) +
+        person("电气", r.electric, r.eDone) + person("结构", r.mechanical, r.mDone) + "</table>";
     if (!r.due.isEmpty())
         line += QString("<p style='color:%1;font-size:13px;margin:6px 0'>%2%3</p>")
                     .arg(r.overdue() ? "#b64429" : "#65768e", r.overdue() ? "已逾期   " : "截止日期   ",
                          html(r.due));
     owners->setText(line);
-    demand->setHtml((r.note.isEmpty() ? QString() : detailHtml({{"分工備註", r.note}}, "")) +
-                    detailHtml(r.demand, "尚未擷取需求，可選取此單並按「更新 OA」。"));
-    opinions->setHtml(detailHtml(r.opinions, "尚無評審意見。"));
+    auto fields = r.demand;
+    QString productionHtml;
+    if (r.category() == ReviewType::Production) {
+        for (const auto &title : Record::productionFields())
+            productionHtml += detailRow(title, fields.take(title));
+    }
+    demand->setHtml(
+        "<p style='font-size:12px;color:#65768e'>" + html(date) + "</p>" +
+        detailHtml({{"需求类型", r.requirement()}}, {}) + detailHtml(r.order, {}) + productionHtml +
+        detailHtml(fields, productionHtml.isEmpty() ? "尚未获取需求，管理员可点击「更新评审」。" : ""));
+    QString reviewHtml;
+    auto compareField = [&](QString name, QString previous, QString current) {
+        reviewHtml += detailHtml({{"变更前 · " + name, previous}}, {});
+        reviewHtml += detailHtml({{"当前 · " + name, current}}, {});
+    };
+    if (r.initialChanged)
+        compareField("订单组长初审", r.previousInitial, r.initialOpinion());
+    if (r.commentChanged)
+        compareField("二次修改注释", r.previousComment, r.revisionComment());
+    auto rest = r.opinions;
+    for (auto name : {"已与研发确认信息内容", "行业特殊需求", "二次修改注释", "电气负责人意见"})
+        if (rest.contains(name))
+            reviewHtml += detailHtml({{name, rest.take(name)}}, {});
+    if (!rest.isEmpty() || reviewHtml.isEmpty())
+        reviewHtml += detailHtml(rest, "尚无评审意见。");
+    opinions->setHtml(reviewHtml);
     QString log;
     for (qsizetype j = r.history.size(); j-- > 0;) {
         auto a = r.history.at(j).toObject();
@@ -450,36 +579,86 @@ void Window::showDetails() {
     history->setHtml(log);
 }
 void Window::filterNow() {
-    filter.apply(group->checkedId(), search->text(), me);
+    filter.apply(group->checkedId(), search->text(), currentOwner());
     pages->setCurrentIndex(model.items.isEmpty() ? 1 : filter.rowCount() == 0 ? 2 : 0);
     if (filter.rowCount() > 0 && table->selectionModel()->selectedRows().isEmpty())
         table->selectRow(0);
     showDetails();
 }
 void Window::updateRows(QList<Record> items, QString focus) {
+    workspaceRows = items;
+    if (!admin) {
+        const auto owner = currentOwner();
+        items.removeIf([&](const Record &r) { return !r.assignedTo(owner); });
+        if (group->checkedId() == 1 || group->checkedId() == 4)
+            group->button(0)->setChecked(true);
+    }
+    for (int id : {1, 4})
+        group->button(id)->setVisible(admin);
+    emptyTitle->setText(admin ? "暂无评审" : me.isEmpty() ? "请登录 OA" : "暂无负责的指南");
+    emptyHint->setVisible(admin);
     QStringList wanted = focus.isEmpty() ? idsOf(selected()) : QStringList{focus};
     QSet<QString> keep(wanted.begin(), wanted.end());
     auto scroll = table->verticalScrollBar()->value();
     if (!focus.isEmpty()) {
-        search->clear();
-        group->button(0)->setChecked(true);
+        resetFilters();
+    }
+    if (!focus.isEmpty() || (!loaded && !items.isEmpty())) {
+        auto type = focus.isEmpty() ? items.first().category() : reviewType(focus);
+        if (!focus.isEmpty())
+            for (const auto &r : std::as_const(items))
+                if (r.id == focus) {
+                    type = r.category();
+                    break;
+                }
+        categories->button(int(type == ReviewType::Other ? ReviewType::All : type))->setChecked(true);
+    }
+    const auto type = ReviewType(categories->checkedId());
+    QString groupKey = type == ReviewType::Production ? "production"
+                       : type == ReviewType::All      ? "all"
+                                                      : "orders";
+    groupKey.prepend(admin ? "table/admin/" : "table/member/");
+    const bool switchGroup = groupKey != columnGroup;
+    if (switchGroup) {
+        if (!columnGroup.isEmpty())
+            cfg.setValue(columnGroup + "/header", table->horizontalHeader()->saveState());
+        columnGroup = groupKey;
+        auto saved = cfg.value(columnGroup + "/columns").toStringList();
+        if (type == ReviewType::Production && !cfg.value(columnGroup + "/productionV5").toBool()) {
+            auto oldDefaults = Record::columns().mid(0, 6);
+            oldDefaults << "需求类型" << "生产订单号" << "序列号" << "评审信息" << "要求完成时间";
+            if (saved.isEmpty() || saved == oldDefaults) {
+                saved.clear();
+                cfg.remove(columnGroup + "/columns");
+                cfg.remove(columnGroup + "/header");
+            }
+            cfg.setValue(columnGroup + "/productionV5", true);
+        }
+        if (saved.isEmpty() && type != ReviewType::Production && !admin && !demo && cfg.contains("columns"))
+            saved = cfg.value("columns").toStringList();
+        const QStringList legacy{"評審單號", "客戶名稱", "指南進度", "電氣負責人", "結構負責人",
+                                 "截止日期", "匯入日期", "流程 ID",  "最近擷取",   "備註"};
+        if (saved.value(0) == legacy.first())
+            for (auto &col : saved)
+                if (auto i = legacy.indexOf(col); i >= 0)
+                    col = Record::columns().at(i);
+        cols = saved.value(0) == "评审单号" ? saved : defaultColumns();
+        if (!admin)
+            cols.removeIf([](const QString &field) { return Access::financial(field); });
     }
     QSignalBlocker blocked(table->selectionModel());
     model.replace(std::move(items), cols);
-    filter.apply(group->checkedId(), search->text(), me);
-    total->setText(QString::number(model.items.size()));
-    for (int i = 0; i < views().size(); ++i) {
-        int count = 0;
-        for (const auto &r : std::as_const(model.items))
-            if (filter.matches(r, i))
-                ++count;
-        group->button(i)->setText(views()[i] + "  " + QString::number(count));
-    }
+    if (switchGroup)
+        setColumns(true);
+    updatePeople();
+    showTasks();
+    updateCounts();
+    filter.apply(group->checkedId(), search->text(), currentOwner());
     auto sm = table->selectionModel();
     sm->clear();
     for (int i = 0; i < filter.rowCount() && !keep.isEmpty(); ++i) {
         auto pos = filter.index(i, 0);
-        if (!keep.remove(pos.data().toString()))
+        if (!keep.remove(model.items.at(filter.mapToSource(pos).row()).id))
             continue;
         if (!sm->currentIndex().isValid())
             sm->setCurrentIndex(pos, QItemSelectionModel::NoUpdate);

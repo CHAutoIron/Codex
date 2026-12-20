@@ -10,6 +10,20 @@ QString localTime(QString iso) {
 QString normalizeId(QString id) {
     return id.trimmed().toUpper();
 }
+bool batchReview(const QString &id) {
+    const auto mark = normalizeId(id);
+    return mark.startsWith("8A") || mark.startsWith("8P") || mark.startsWith("PD");
+}
+ReviewType reviewType(const QString &id) {
+    const auto mark = normalizeId(id);
+    if (batchReview(mark) || mark.startsWith("MG-"))
+        return ReviewType::New;
+    if (mark.startsWith("SCWT-"))
+        return ReviewType::Production;
+    if (mark.startsWith("MGSJ"))
+        return ReviewType::Upgrade;
+    return ReviewType::Other;
+}
 bool numericId(const QString &s) {
     static const QRegularExpression re("^[0-9]{1,24}$");
     return re.match(s).hasMatch();
@@ -66,13 +80,86 @@ QString first(QJsonObject obj, QStringList keys) {
 QString personError(QString s) {
     static const QRegularExpression bad(R"([,，、;；|/\\\r\n\t])");
     if (s.size() > 64 || s.contains(bad) || s.contains(QChar(0)))
-        return "每個職責只能填一位負責人，請勿使用名單分隔符號。";
+        return "每个职责只能填一位负责人，请勿使用名单分隔符号。";
     return {};
 }
+QStringList ownersOf(QString text) {
+    static const QRegularExpression separator(R"([、/，,;；|]+)");
+    QStringList names;
+    for (auto name : text.split(separator, Qt::SkipEmptyParts)) {
+        name = name.trimmed();
+        if (!name.isEmpty() && !names.contains(name))
+            names << name;
+    }
+    return names;
+}
+QString Record::reviewNumber() const {
+    if (reviewType(id) != ReviewType::Production)
+        return id;
+    const auto info = normalizeId(demand.value("评审信息").toString());
+    static const QRegularExpression separator("[：:]");
+    const auto colon = info.indexOf(separator);
+    const auto number = info.mid(colon + 1).trimmed();
+    // Also accept an unprefixed review number, but never use a material code as the review.
+    static const QRegularExpression code(R"(^([A-Z0-9]+(?:[-._][A-Z0-9]+)+)(?=$|[\s,，;；、/]))");
+    const auto mark = code.match(number).captured(1);
+    if (colon < 0 && reviewType(mark) == ReviewType::Other)
+        return {};
+    return mark;
+}
+QStringList Record::productionFields() {
+    return {"生产订单号",   "料号",         "产品系列",       "订单备注",         "评审信息",
+            "开工日期",     "序列号",       "是否已升级指南", "指南或方案缺陷类", "设计问题描述（汇总）",
+            "指南漏料",     "设计缺陷",     "结构责任人",     "电气责任人",       "工艺要求处理措施",
+            "要求完成时间", "实际完成时间", "是否延期"};
+}
+QStringList Record::productionDefaults() {
+    return {"评审单号", "是否已升级指南", "指南或方案缺陷类", "设计问题描述（汇总）", "指南漏料",
+            "设计缺陷", "结构责任人",     "电气责任人",       "工艺要求处理措施",     "要求完成时间"};
+}
+QString Record::requirement() const {
+    if (!kind.isEmpty())
+        return kind;
+    const auto mark = normalizeId(reviewNumber());
+    if (mark.startsWith("8A") || mark.startsWith("PD") || mark.startsWith("MG"))
+        return "绕组";
+    if (mark.startsWith("8P"))
+        return "动态";
+    return {};
+}
+QStringList Engineers::names(QString role) const {
+    QStringList result;
+    for (auto entry : entries) {
+        auto item = entry.toObject();
+        if (role.isEmpty() || item.value("role") == role)
+            result << item.value("owner").toString();
+    }
+    result.removeAll("");
+    result.removeDuplicates();
+    result.sort();
+    return result;
+}
+QString Engineers::owner(QString login, const QString &id) const {
+    if (login.isEmpty())
+        return {};
+    if (entries.contains(id))
+        return entries.value(id).toObject().value("owner").toString();
+    for (auto entry : entries)
+        if (entry.toObject().value("name") == login)
+            return {};
+    return login;
+}
+bool Record::assignedTo(const QString &person) const {
+    return !person.isEmpty() && (ownersOf(electric).contains(person) || ownersOf(mechanical).contains(person));
+}
 QString Record::state() const {
+    if (awaitingDispatch)
+        return "待指派";
+    if (eDone && mDone)
+        return "已完成";
     if (electric.isEmpty() || mechanical.isEmpty())
         return "待指派";
-    return eDone && mDone ? "已完成" : "編寫中";
+    return "编写中";
 }
 bool Record::overdue() const {
     return !due.isEmpty() && due < QDate::currentDate().toString(Qt::ISODate) && state() != "已完成";
@@ -83,9 +170,12 @@ bool Record::mine(const QString &person) const {
 int Record::pendingFor(const QString &person) const {
     if (person.isEmpty())
         return 0;
-    return (electric == person && !eDone ? 1 : 0) | (mechanical == person && !mDone ? 2 : 0);
+    return (ownersOf(electric).contains(person) && !eDone ? 1 : 0) |
+           (ownersOf(mechanical).contains(person) && !mDone ? 2 : 0);
 }
-bool Record::fillVacancies(const QString &e, const QString &m) {
+bool Record::fillVacancies(const QString &e, const QString &m, const QString &deadline) {
+    if (state() == "已完成")
+        return false;
     bool updated = false;
     if (electric.isEmpty() && !e.trimmed().isEmpty()) {
         electric = e.trimmed();
@@ -95,34 +185,90 @@ bool Record::fillVacancies(const QString &e, const QString &m) {
         mechanical = m.trimmed();
         updated = true;
     }
+    if (due.isEmpty() && !deadline.isEmpty() && state() != "已完成") {
+        due = deadline;
+        updated = true;
+    }
     return updated;
+}
+static QString extraOpinion(QString label) {
+    label = plain(label).simplified().remove(' ');
+    if (label.endsWith(':') || label.endsWith("："))
+        label.chop(1);
+    if (label == "已与研发确认信息" || label == "已与研发确认信息内容")
+        return "已与研发确认信息内容";
+    if (label == "行业特殊需求" || label == "二次修改注释")
+        return label;
+    return {};
+}
+QString Record::changeTitle() const {
+    if (initialChanged && commentChanged)
+        return "订单组长初审、二次修改注释";
+    return commentChanged ? "二次修改注释" : "订单组长初审";
+}
+QString Record::revisionComment() const {
+    for (const auto *obj : {&opinions, &demand})
+        for (auto it = obj->begin(); it != obj->end(); ++it)
+            if (extraOpinion(it.key()) == "二次修改注释") {
+                const auto text = joinValue(it.value()).simplified();
+                return text.isEmpty() ? QStringLiteral("") : text;
+            }
+    return {};
+}
+static bool initialLabel(QString label) {
+    static const QRegularExpression pattern(R"(^(?:订单)?组长初审(?:意见|内容)?[：:]?$)");
+    return pattern.match(plain(label).simplified().remove(' ')).hasMatch();
+}
+QString Record::initialOpinion() const {
+    // 旧版的普通表单将初审保存在需求信息中。
+    for (const auto *fields : {&opinions, &demand})
+        for (auto it = fields->constBegin(); it != fields->constEnd(); ++it)
+            if (initialLabel(it.key())) {
+                const auto text = joinValue(it.value()).simplified();
+                return text.isEmpty() ? QStringLiteral("") : text;
+            }
+    return {};
 }
 QString Record::validate() const {
     static const QRegularExpression mark(R"(^[\p{L}0-9][\p{L}0-9._()/\-]{0,99}$)");
     if (!mark.match(id).hasMatch() || id == "无" || id == "無")
-        return "缺少有效評審單號，請核對 field8752。";
+        return "缺少有效评审单号，请核对 field8752 或 field10433。";
     if (!requestId.isEmpty() && !numericId(requestId))
-        return "requestid 應為純數字。";
-    if (!personError(electric).isEmpty() || !personError(mechanical).isEmpty())
-        return "電氣及結構欄位各限一人，不能填入名單。";
-    if ((electric.isEmpty() && eDone) || (mechanical.isEmpty() && mDone))
-        return "未指派負責人，無法標記完成。";
+        return "requestid 应为纯数字。";
+    if (!kind.isEmpty() && kind != "绕组" && kind != "动态")
+        return "需求类型无效。";
+    for (const auto &people : {electric, mechanical}) {
+        if (reviewType(id) != ReviewType::Production) {
+            if (!personError(people).isEmpty())
+                return "电气及结构字段各限一人，不能填入名单。";
+        } else {
+            auto names = ownersOf(people);
+            if ((!people.isEmpty() && names.isEmpty()) || names.size() > 20)
+                return "生产责任人名单无效。";
+            for (const auto &name : names)
+                if (!personError(name).isEmpty())
+                    return "生产责任人格式无效。";
+        }
+    }
+    if (((electric.isEmpty() && eDone) || (mechanical.isEmpty() && mDone)) &&
+        !(statusApplied && order["订单状态"].toString() != "指南" && !order["订单状态"].toString().isEmpty()))
+        return "未指派负责人，无法标记完成。";
     if (!due.isEmpty() && !QDate::fromString(due, Qt::ISODate).isValid())
-        return "截止日期無效。";
+        return "截止日期无效。";
     if (!imported.isEmpty() && !QDateTime::fromString(imported, Qt::ISODate).isValid())
-        return "匯入時間無效。";
+        return "导入时间无效。";
     if (note.size() > 8000 || customer.size() > 512)
-        return "客戶名稱或備註過長。";
+        return "客户名称或备注过长。";
     return {};
 }
 QStringList Record::columns() {
-    return {"評審單號", "客戶名稱", "指南進度", "電氣負責人", "結構負責人",
-            "匯入日期", "截止日期", "流程 ID",  "最近擷取",   "備註"};
+    return {"评审单号", "客户名称", "指南进度", "电气负责人", "结构负责人", "截止日期",
+            "导入日期", "流程 ID",  "最近获取", "备注",       "需求类型"};
 }
 QString Record::field(const QString &label) const {
     switch (columns().indexOf(label)) {
     case 0:
-        return id;
+        return reviewNumber();
     case 1:
         return customer;
     case 2:
@@ -132,25 +278,47 @@ QString Record::field(const QString &label) const {
     case 4:
         return mechanical;
     case 5:
-        return localTime(imported).left(10);
-    case 6:
         return due;
+    case 6:
+        return localTime(imported).left(10);
     case 7:
         return requestId;
     case 8:
         return localTime(fetched);
     case 9:
         return note;
+    case 10:
+        return requirement();
     default:
-        return joinValue(demand.value(label));
+        return joinValue(order.contains(label) ? order.value(label) : demand.value(label));
     }
 }
 QJsonObject Record::json() const {
-    QJsonObject owners{{"电气负责人", electric}, {"结构负责人", mechanical}, {"电气已完成", eDone},
-                       {"结构已完成", mDone},    {"截止日期", due},          {"备注", note}};
-    return {{"schema", 1},        {"评审单号", id},       {"requestid", requestId}, {"客户名", customer},
-            {"需求信息", demand}, {"评审意见", opinions}, {"导入时间", imported},   {"最近获取", fetched},
-            {"指南", owners},     {"revision", revision}, {"变更记录", history}};
+    QJsonObject owners{{"需求类型", kind},
+                       {"初审变更", initialChanged},
+                       {"变更前初审", previousInitial},
+                       {"注释变更", commentChanged},
+                       {"变更前注释", previousComment},
+                       {"重新编写", reopened},
+                       {"已同步订单状态", statusApplied},
+                       {"待重新指派", awaitingDispatch},
+                       {"手动截止", manualDue},
+                       {"手动电气", manualElectric},
+                       {"手动结构", manualMechanical},
+                       {"电气负责人", electric},
+                       {"结构负责人", mechanical},
+                       {"电气已完成", eDone},
+                       {"结构已完成", mDone},
+                       {"截止日期", due},
+                       {"备注", note}};
+    QJsonArray files;
+    for (const auto &a : attachments)
+        files.append(
+            QJsonObject{{"name", a.name}, {"size", a.size}, {"imageId", a.imageId}, {"field", a.field}});
+    return {{"附件", files},          {"建单信息", order},   {"schema", 2},        {"评审单号", id},
+            {"requestid", requestId}, {"客户名", customer},  {"需求信息", demand}, {"评审意见", opinions},
+            {"导入时间", imported},   {"最近获取", fetched}, {"指南", owners},     {"revision", revision},
+            {"变更记录", history}};
 }
 
 bool Fields::load(const QString &path) {
@@ -158,6 +326,8 @@ bool Fields::load(const QString &path) {
     if (!f.open(QIODevice::ReadOnly))
         return false;
     auto cfg = QJsonDocument::fromJson(f.readAll()).object();
+    upgradeFields = cfg["UPGRADE_FIELDS"].toObject();
+    upgradeRoles = cfg["UPGRADE_OPINION_FIELDS"].toObject();
     roles = cfg["OPINION_FIELDS"].toObject();
     options = cfg["OPTION_LABEL_MAP"].toObject();
     for (auto key : {"EXCLUDED_LABELS", "TRAINING_EXCLUDED_LABELS"})
@@ -165,7 +335,8 @@ bool Fields::load(const QString &path) {
             excluded.insert(x.toString());
     for (auto x : cfg["PLACEHOLDER_VALUES"].toArray())
         placeholders.insert(x.toString());
-    return !roles.isEmpty() && !options.isEmpty() && !excluded.isEmpty() && placeholders.contains("");
+    return !upgradeFields.isEmpty() && !upgradeRoles.isEmpty() && !roles.isEmpty() && !options.isEmpty() &&
+           !excluded.isEmpty() && placeholders.contains("");
 }
 bool Fields::valid(QJsonValue v) const {
     return !v.isNull() && !v.isUndefined() && !placeholders.contains(joinValue(v).trimmed().toLower());
@@ -199,9 +370,15 @@ QJsonValue Fields::value(QJsonValue raw, QJsonObject meta, QString fid) const {
     auto type = plain(meta["htmltype"]);
     if (!valid(s))
         return {};
-    if (type != "3" && type != "5")
-        return s;
     auto dict = options.value(fid).toObject();
+    for (auto opt : meta.value("selectattr").toObject().value("selectitemlist").toArray()) {
+        auto item = opt.toObject();
+        auto key = plain(item.value("selectvalue")), label = plain(item.value("selectname"));
+        if (!key.isEmpty() && !label.isEmpty())
+            dict.insert(key, label);
+    }
+    if (type != "3" && type != "5" && dict.isEmpty())
+        return s;
     for (auto code : s.split(QRegularExpression("[,，;；]"), Qt::SkipEmptyParts)) {
         code = code.trimmed();
         QString name = dict.value(code).toString("未映射编码：" + code);
@@ -227,16 +404,35 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
             if (!map.isEmpty())
                 break;
         }
-        if (data.isEmpty() || map.isEmpty())
-            throw QString("缺少 maindata 或 fieldinfomap，請確認 OA 表單權限和格式。");
-        auto mark = getField(data, "8752");
+        if (r.requestId.isEmpty())
+            r.requestId = first(obj.value("params").toObject(), {"requestid", "requestId"});
+        const bool upgrade = !getField(data, "10433").isUndefined();
+        if (data.isEmpty() || (map.isEmpty() && !upgrade))
+            throw QString("缺少 maindata 或 fieldinfomap，请确认 OA 表单权限和格式。");
+        auto mark = getField(data, upgrade ? "10433" : "8752");
+        r.attachments = Attachment::fromForm(obj);
         r.id = normalizeId(mark.isObject() ? first(mark.toObject(), {"value", "fieldvalue"}) : plain(mark));
         QSet<QString> skip;
-        for (auto it = roles.begin(); it != roles.end(); ++it) {
+        const auto &opinionMap = upgrade ? upgradeRoles : roles;
+        for (auto it = opinionMap.begin(); it != opinionMap.end(); ++it) {
             auto id = it.value().toString();
             skip.insert(id);
+            if ((initialLabel(it.key()) || !extraOpinion(it.key()).isEmpty()) &&
+                getField(data, id).isUndefined())
+                continue;
             auto v = value(getField(data, id), map.value(id).toObject(), id);
             r.opinions[it.key()] = valid(v) ? v : QJsonValue("");
+        }
+        if (upgrade) {
+            for (auto it = upgradeFields.begin(); it != upgradeFields.end(); ++it) {
+                const auto fid = it.key(), label = it.value().toString();
+                auto meta = map.value(fid).toObject();
+                if (meta.isEmpty())
+                    meta = map.value("field" + fid).toObject();
+                const auto v = value(getField(data, fid), meta, fid);
+                if (valid(v))
+                    r.demand.insert(label, v);
+            }
         }
         for (auto it = map.begin(); it != map.end(); ++it) {
             auto meta = it.value().toObject();
@@ -254,20 +450,41 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
             if (!QStringList{"0", "false", "none", ""}.contains(detail))
                 continue;
             auto v = value(getField(data, fid), meta, fid);
+            const auto opinion = initialLabel(label) ? QString("订单组长初审") : extraOpinion(label);
+            if (!opinion.isEmpty()) {
+                if (!getField(data, fid).isUndefined())
+                    r.opinions[opinion] = valid(v) ? v : QJsonValue("");
+                continue;
+            }
+            if (upgrade)
+                continue;
             if (valid(v)) {
                 if (r.demand.contains(label))
                     label += " (" + fid + ")";
                 r.demand.insert(label, v);
             }
         }
+        if (!upgrade) {
+            const auto people = getField(data, "8754").toObject()["specialobj"];
+            const auto applicant = people.isArray() ? people.toArray().at(0).toObject() : people.toObject();
+            const auto name = plain(applicant.value("name"));
+            if (!name.isEmpty())
+                r.demand["申请人"] = name;
+        }
         r.fetched = clockNow();
     } else {
         if (!obj.contains("评审单号") && !(obj.contains("input") && obj.contains("id")))
-            throw QString("無法辨識此 JSON 記錄。");
-        if (obj.contains("schema") && obj["schema"].toInt() != 1)
-            throw QString("資料版本較新，請先更新程式。");
+            throw QString("无法辨识此 JSON 记录。");
+        if (obj.contains("schema") && !Record::supportsSchema(obj.value("schema")))
+            throw QString("数据版本较新，请先更新程序。");
         r.id = normalizeId(first(obj, {"评审单号", "id"}));
         r.customer = obj.value("客户名").toString();
+        r.order = obj.value("建单信息").toObject();
+        for (auto a : obj.value("附件").toArray()) {
+            auto f = a.toObject();
+            r.attachments.append({f.value("name").toString(), f.value("size").toString(),
+                                  f.value("imageId").toString(), f.value("field").toString()});
+        }
         r.demand = obj.value("需求信息").toObject();
         if (r.demand.isEmpty())
             r.demand = obj.value("input").toObject();
@@ -287,6 +504,17 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
         r.revision = obj.value("revision").toString();
         r.history = obj.value("变更记录").toArray();
         auto a = obj.value("指南").toObject();
+        r.kind = a.value("需求类型").toString();
+        r.initialChanged = a.value("初审变更").toBool();
+        r.previousInitial = a.value("变更前初审").toString();
+        r.commentChanged = a.value("注释变更").toBool();
+        r.previousComment = a.value("变更前注释").toString();
+        r.reopened = a.value("重新编写").toBool();
+        r.statusApplied = a.value("已同步订单状态").toBool();
+        r.awaitingDispatch = a.value("待重新指派").toBool();
+        r.manualDue = a.value("手动截止").toBool();
+        r.manualElectric = a.value("手动电气").toBool();
+        r.manualMechanical = a.value("手动结构").toBool();
         r.electric = a.value("电气负责人").toString().trimmed();
         r.mechanical = a.value("结构负责人").toString().trimmed();
         r.eDone = a.value("电气已完成").toBool();
@@ -294,11 +522,20 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
         r.due = a.value("截止日期").toString();
         r.note = a.value("备注").toString();
     }
+    // 兼容旧工作区把补充意见保存在需求信息中的记录。
+    for (const auto &key : r.demand.keys()) {
+        const auto label = extraOpinion(key);
+        if (!label.isEmpty()) {
+            auto v = r.demand.take(key);
+            if (!r.opinions.contains(label))
+                r.opinions[label] = v;
+        }
+    }
     if (r.customer.isEmpty())
         r.customer = first(
             r.demand, {"客户", "客户名称", "客户名", "客戶", "客戶名", "客戶名稱", "客户全称", "最终客户"});
     if (!expected.isEmpty() && normalizeId(expected) != r.id)
-        throw QString("表單單號與查詢單號不一致，已停止寫入。");
+        throw QString("表单单号与查询单号不一致，已停止写入。");
     if (auto err = r.validate(); !err.isEmpty())
         throw err;
     return r;
@@ -363,7 +600,7 @@ QString lookupId(QJsonValue response, QString mark) {
             matches.insert(id);
     }
     if (matches.size() != 1)
-        throw QString(matches.isEmpty() ? "沒有唯一符合的流程，請核對單號與查詢權限。"
-                                        : "單號對應多個流程，請使用 requestid 查詢。");
+        throw QString(matches.isEmpty() ? "没有唯一符合的流程，请核对单号与查询权限。"
+                                        : "单号对应多个流程，请使用 requestid 查询。");
     return *matches.constBegin();
 }

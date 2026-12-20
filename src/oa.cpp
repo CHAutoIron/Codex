@@ -1,4 +1,5 @@
 #include "oa.h"
+#include "endpoints.h"
 #include "review.h"
 #include "security.h"
 
@@ -21,7 +22,7 @@ QString OaClient::originFor(QString text) {
     QUrl url(text.trimmed(), QUrl::StrictMode);
     if (!url.isValid() || url.host().isEmpty() || !QStringList{"http", "https"}.contains(url.scheme()) ||
         url.hasQuery() || url.hasFragment() || !url.userInfo().isEmpty() ||
-        (!url.path().isEmpty() && url.path() != "/"))
+        (!url.path().isEmpty() && url.path() != "/" && url.path() != Endpoints::path("home")))
         return {};
     return url.toString(QUrl::RemovePath | QUrl::FullyEncoded);
 }
@@ -36,6 +37,15 @@ void OaClient::logout() {
     secret.clear();
     account.clear();
     origin.clear();
+}
+void OaClient::shutdown() {
+    // Closing the main window must never open an authentication or failure dialog.
+    logged = {};
+    failure = {};
+    result = {};
+    message = {};
+    captcha = {};
+    logout();
 }
 void OaClient::cancel() {
     if (!running)
@@ -56,7 +66,10 @@ void OaClient::fail(QString error) {
         secret.clear();
     }
     authPhase = false;
-    if (logged) {
+    if (failure) {
+        auto cb = std::exchange(failure, {});
+        cb(error);
+    } else if (logged) {
         auto cb = std::exchange(logged, {});
         cb(error);
     } else if (result) {
@@ -66,25 +79,26 @@ void OaClient::fail(QString error) {
 }
 void OaClient::expired() {
     signedIn = false;
-    if (retried || authPhase || secret.isEmpty()) {
+    if (failure || retried || authPhase || secret.isEmpty()) {
         clearSession();
-        fail("工作階段已失效，請重新登入。");
+        fail("会话已失效，请重新登录。");
         return;
     }
     retried = true;
     if (message)
-        message("OA 工作階段已過期，正在重新登入…");
+        message("OA 会话已过期，正在重新登录…");
     authenticate();
 }
 void OaClient::send(QString path, QMap<QString, QString> params, bool get, Response handler) {
     auto body = encoded(params);
-    QNetworkRequest req(QUrl(origin + path + (get ? "?" + QString::fromLatin1(body) : QString())));
+    QNetworkRequest req(
+        QUrl(origin + path + (get && !body.isEmpty() ? "?" + QString::fromLatin1(body) : QString())));
     req.setTransferTimeout(30000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setRawHeader("X-Requested-With", "XMLHttpRequest");
     req.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like "
                                    "Gecko) Chrome/132.0.0.0 Safari/537.36");
-    req.setRawHeader("Referer", (origin + (authPhase ? "/" : "/wui/index.html")).toUtf8());
+    req.setRawHeader("Referer", (origin + (authPhase ? "/" : Endpoints::path("home"))).toUtf8());
     if (!get)
         req.setRawHeader("Content-Type", "application/x-www-form-urlencoded; charset=utf-8");
     auto reply = get ? net.get(req) : net.post(req, body);
@@ -101,7 +115,7 @@ void OaClient::send(QString path, QMap<QString, QString> params, bool get, Respo
         int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         auto data = reply->readAll();
         if (reply->property("large").toBool() || data.size() > 24 * 1024 * 1024) {
-            fail("回應超過 24 MB。");
+            fail("响应超过 24 MB。");
             return;
         }
         if (!authPhase &&
@@ -111,20 +125,24 @@ void OaClient::send(QString path, QMap<QString, QString> params, bool get, Respo
             return;
         }
         if (status == 403) {
-            fail("OA 拒絕存取，請確認此帳號有流程監控和表單權限。");
+            fail("OA 拒绝访问，请确认此账号有流程监控和表单权限。");
             return;
         }
         if (status >= 300 && status < 400) {
-            fail("OA 要求跳轉，請確認填寫的是正式登入站台根網址。");
+            fail("OA 要求跳转，请确认填写的是正式登录站点根地址。");
             return;
         }
         if (reply->error() != QNetworkReply::NoError) {
-            if (!authPhase && reply->error() == QNetworkReply::TimeoutError && !keyRetried) {
+            if (result && !authPhase && reply->error() == QNetworkReply::TimeoutError && !keyRetried) {
                 keyRetried = true;
                 lookup();
                 return;
             }
-            fail(QString("%1 請求失敗（%2）")
+            if (path.contains('?')) {
+                fail("附件下载失败，请检查访问权限并刷新表单。");
+                return;
+            }
+            fail(QString("%1 请求失败（%2）")
                      .arg(path.section('/', -1),
                           status ? "HTTP " + QString::number(status) : reply->errorString()));
             return;
@@ -157,7 +175,7 @@ void OaClient::json(QString path, QMap<QString, QString> params, bool get, JsonC
                     expired();
                     return;
                 }
-                fail(path.section('/', -1) + " 未回傳 JSON，請核對站台和登入方式。");
+                fail(path.section('/', -1) + " 未返回 JSON，请核对站点和登录方式。");
                 return;
             }
         }
@@ -173,7 +191,7 @@ void OaClient::json(QString path, QMap<QString, QString> params, bool get, JsonC
                 return;
             }
             if (msg.contains("超时") || msg.contains("逾時")) {
-                if (!keyRetried && !numericId(query)) {
+                if (result && !keyRetried && !numericId(query)) {
                     keyRetried = true;
                     lookup();
                     return;
@@ -187,11 +205,11 @@ void OaClient::json(QString path, QMap<QString, QString> params, bool get, JsonC
 }
 void OaClient::login(QString site, QString user, QString pass, bool save, Done finished) {
     if (running) {
-        finished("請先等目前操作完成。");
+        finished("请先等目前操作完成。");
         return;
     }
     if (originFor(site).isEmpty() || user.trimmed().isEmpty() || pass.isEmpty()) {
-        finished("請輸入完整的 OA 根網址、帳號與密碼。");
+        finished("请输入完整的 OA 根地址、账号与密码。");
         return;
     }
     origin = originFor(site);
@@ -205,10 +223,10 @@ void OaClient::login(QString site, QString user, QString pass, bool save, Done f
 void OaClient::authenticate() {
     clearSession();
     authPhase = true;
-    json("/api/hrm/login/getLoginForm", {{"loginid", account}, {"langid", "7"}}, false, [this](QJsonValue v) {
+    json(Endpoints::path("login"), {{"loginid", account}, {"langid", "7"}}, false, [this](QJsonValue v) {
         auto setting = v.toObject().value("loginSetting").toObject();
         if (setting.isEmpty())
-            throw QString("缺少 loginSetting，請確認此站台支援帳密登入。");
+            throw QString("缺少 loginSetting，请确认此站点支持账号和密码登录。");
         if (yes(setting.value("hasValidateCode")))
             challenge(setting);
         else
@@ -218,11 +236,11 @@ void OaClient::authenticate() {
 void OaClient::challenge(QJsonObject setting) {
     auto key = setting.value("validateCodeKey").toString();
     if (key.isEmpty())
-        throw QString("缺少驗證碼識別碼。");
-    send("/weaver/weaver.file.MakeValidateCode", {{"seriesnum_", "1"}, {"validateCodeKey", key}}, true,
+        throw QString("缺少验证码标识码。");
+    send(Endpoints::path("challenge"), {{"seriesnum_", "1"}, {"validateCodeKey", key}}, true,
          [this, setting](QByteArray img) {
              if (!captcha || img.isEmpty() || img.size() > 2 * 1024 * 1024)
-                 throw QString("驗證碼圖片無效。");
+                 throw QString("验证码图片无效。");
              auto code = captcha(img);
              if (!running)
                  return;
@@ -231,7 +249,7 @@ void OaClient::challenge(QJsonObject setting) {
                  return;
              }
              if (code.trimmed().isEmpty())
-                 throw QString("已取消驗證碼登入。");
+                 throw QString("已取消验证码登录。");
              submit(setting, code.trimmed());
          });
 }
@@ -241,7 +259,7 @@ void OaClient::submit(QJsonObject setting, QString code) {
         auto pub = info.toObject();
         QString loginId = rsa ? Security::encrypt(account, pub) : account;
         QString password = rsa ? Security::encrypt(secret, pub) : secret;
-        json("/api/hrm/login/checkLogin",
+        json(Endpoints::path("check"),
              {{"islanguid", "7"},
               {"loginid", loginId},
               {"userpassword", password},
@@ -254,10 +272,10 @@ void OaClient::submit(QJsonObject setting, QString code) {
               {"isie", "false"},
               {"appid", ""},
               {"service", ""},
-              {"isRememberPassword", "true"}},
+              {"isRememberPassword", "false"}},
              false, [this](QJsonValue v) {
                  if (!yes(v.toObject().value("loginstatus")))
-                     throw QString("登入未通過，請檢查帳密、驗證碼或是否需要額外驗證。");
+                     throw QString("登录未通过，请检查账号和密码、验证码或是否需要额外验证。");
                  authPhase = false;
                  signedIn = true;
                  if (logged) {
@@ -267,25 +285,25 @@ void OaClient::submit(QJsonObject setting, QString code) {
                      auto cb = std::exchange(logged, {});
                      cb({});
                      if (!saved && message)
-                         message("登入成功，但未能更新 Windows 認證管理員，請檢查本機設定。");
+                         message("登录成功，但未能更新 Windows 凭据管理器，请检查本机设置。");
                  } else
                      lookup();
              });
     };
     if (rsa)
-        json("/rsa/weaver.rsa.GetRsaInfo", {{"ts", QString::number(QDateTime::currentMSecsSinceEpoch())}}, true,
+        json(Endpoints::path("rsa"), {{"ts", QString::number(QDateTime::currentMSecsSinceEpoch())}}, true,
              perform);
     else
         perform({});
 }
 void OaClient::fetch(QString input, Result cb) {
     if (running || !signedIn) {
-        cb({}, {}, "請先登入 OA。");
+        cb({}, {}, "请先登录 OA。");
         return;
     }
     query = normalizeId(input);
     if (query.isEmpty()) {
-        cb({}, {}, "請輸入單號。");
+        cb({}, {}, "请输入单号。");
         return;
     }
     result = std::move(cb);
@@ -299,7 +317,7 @@ void OaClient::lookup() {
         load(query);
         return;
     }
-    json("/api/workflow/monitor/getSessionkey",
+    json(Endpoints::path("monitor"),
          {{"fromwhere", "monitor"},
           {"workcode", query},
           {"creatertype", "0"},
@@ -311,20 +329,118 @@ void OaClient::lookup() {
              if (key.isEmpty())
                  key = obj.value("data").toObject().value("sessionkey").toString();
              if (key.isEmpty())
-                 throw QString("無法取得查詢識別碼，請確認流程監控權限。");
-             json("/api/ec/dev/table/datas",
+                 throw QString("无法取得查询标识码，请确认流程监控权限。");
+             json(Endpoints::path("table"),
                   {{"dataKey", key}, {"current", "1"}, {"sortParams", "[]"}, {"sessionkey", key}}, false,
                   [this](QJsonValue rows) { load(lookupId(rows, query)); });
          });
 }
 void OaClient::load(QString id) {
-    json("/api/workflow/reqform/loadForm", {{"requestid", id}, {"ismonitor", "1"}}, false,
-         [this, id](QJsonValue v) {
-             auto obj = v.toObject();
-             if (!obj.contains("maindata") && !obj.value("data").toObject().contains("maindata"))
-                 throw QString("沒有表單主資料，請確認權限、流程 ID 或站台版本。");
-             running = false;
-             auto cb = std::exchange(result, {});
-             cb(obj, id, {});
+    json(Endpoints::path("form"), {{"requestid", id}, {"ismonitor", "1"}}, false, [this, id](QJsonValue v) {
+        auto obj = v.toObject();
+        if (!obj.contains("maindata") && !obj.value("data").toObject().contains("maindata"))
+            throw QString("没有表单主数据，请确认权限、流程 ID 或站点版本。");
+        running = false;
+        auto cb = std::exchange(result, {});
+        cb(obj, id, {});
+    });
+}
+
+bool OaClient::beginRead(Done onError) {
+    if (!signedIn || running) {
+        onError("请先登录 OA 并等待其他操作完成。");
+        return false;
+    }
+    running = true;
+    failure = std::move(onError);
+    return true;
+}
+void OaClient::endRead() {
+    running = false;
+    failure = {};
+}
+
+void OaClient::profile(std::function<void(QString, QString, QString)> cb) {
+    if (!beginRead([cb](QString error) { cb({}, {}, error); }))
+        return;
+    json(Endpoints::path("user"), {}, true, [this, cb](QJsonValue v) {
+        const auto obj = v.toObject();
+        auto name = plain(obj.value("loginid")), id = plain(obj.value("userid"));
+        if (!yes(obj.value("status")) || name.isEmpty() || !personError(name).isEmpty() || !numericId(id))
+            throw QString("无法获取 OA 姓名和用户 ID，请检查个人信息接口。");
+        endRead();
+        cb(name, id, {});
+    });
+}
+void OaClient::department(PeopleResult cb) {
+    if (!beginRead([cb](QString error) { cb({}, error); }))
+        return;
+    json(Endpoints::path("search"),
+         {{"departmentid", "560"},
+          {"tabkey", "default_3"},
+          {"showAllLevel", "1"},
+          {"virtualtype", ""},
+          {"resourcename", ""},
+          {"manager", ""},
+          {"subcompany", ""},
+          {"department", ""},
+          {"telephone", ""},
+          {"mobile", ""},
+          {"mobilecall", ""},
+          {"jobtitle", ""}},
+         false, [this, cb](QJsonValue v) {
+             auto key = v.toObject().value("sessionkey").toString();
+             if (key.isEmpty())
+                 throw QString("未收到人员查询标识，请检查产品部访问权限。");
+             readPage(key, 1, {}, cb);
          });
+}
+void OaClient::readPage(QString key, int page, People people, PeopleResult cb) {
+    json(Endpoints::path("table"), {{"dataKey", key}, {"current", QString::number(page)}, {"sortParams", "[]"}},
+         false, [this, key, page, people, cb](QJsonValue v) mutable {
+             auto obj = v.toObject();
+             if (!obj.value("datas").isArray() || (obj.contains("status") && !yes(obj.value("status"))))
+                 throw QString("人员列表返回格式无效。");
+             const auto rows = obj.value("datas").toArray();
+             auto before = people.size();
+             for (auto item : rows) {
+                 auto row = item.toObject();
+                 auto id = plain(row.value("id")), name = plain(row.value("lastname"));
+                 if (numericId(id) && !id.startsWith('0') && !name.isEmpty() && personError(name).isEmpty())
+                     people.insert(id, name);
+             }
+             int size = obj.value("pageSize").toVariant().toInt();
+             auto total = obj.value("total").toVariant().toInt();
+             if (!rows.isEmpty() && people.size() == before)
+                 throw QString("人员列表无有效新增 ID 或返回了重复页面。");
+             if ((total > people.size()) || (!total && size > 0 && rows.size() >= size)) {
+                 if (page >= 100 || rows.isEmpty())
+                     throw QString("人员分页异常，未更改本机名单。");
+                 readPage(key, page + 1, people, cb);
+                 return;
+             }
+             endRead();
+             cb(people, {});
+         });
+}
+
+void OaClient::attachment(QString link, Download cb) {
+    if (!beginRead([cb](QString e) { cb({}, e); }))
+        return;
+    const auto path = Endpoints::path("download");
+    // Do not forward cookies or authorization parameters to another origin.
+    const auto url = QUrl(origin).resolved(QUrl(link, QUrl::StrictMode));
+    if (!url.isValid() || path.isEmpty() || url.path() != path || !url.hasQuery() || url.hasFragment() ||
+        url.toString(QUrl::RemovePath | QUrl::RemoveQuery | QUrl::FullyEncoded) != origin) {
+        fail("附件下载地址缺失或不符合当前 OA 站点和下载路径。请更新评审 或检查接口维护。");
+        return;
+    }
+    send(path + "?" + url.query(QUrl::FullyEncoded), {}, true, [this, cb](QByteArray data) {
+        auto start = data.left(256).trimmed().toLower();
+        if (data.isEmpty() || start.startsWith("<html") || start.startsWith("<!doctype") ||
+            start.startsWith("{"))
+            throw QString("OA 未返回附件，请检查登录状态或附件权限。");
+        endRead();
+        cb(data, {});
+    });
 }

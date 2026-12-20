@@ -26,10 +26,16 @@ class LibraryModel final : public QAbstractTableModel {
 };
 class Filter final : public QSortFilterProxyModel {
   public:
-    QString query, me;
+    QString query, me, person, businessQuery, kind;
+    bool matchesType(const Record &r) const {
+        return type == ReviewType::All || type == r.category() ||
+               (type == ReviewType::Changed && r.hasChanges());
+    }
+    bool matchesPerson(const Record &r) const;
+    ReviewType type = ReviewType::All;
     int section = 0;
     void apply(int category, QString search, QString person);
-    bool matches(const Record &r, int category) const;
+    bool matchesState(const Record &r, int category) const;
     bool filterAcceptsRow(int row, const QModelIndex &parent) const override;
 };
 class CellStyle final : public QStyledItemDelegate {

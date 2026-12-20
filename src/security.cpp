@@ -17,7 +17,7 @@ QString encrypt(const QString &value, const QJsonObject &key) {
     pub.remove("-----BEGIN PUBLIC KEY-----").remove("-----END PUBLIC KEY-----");
     const auto der = QByteArray::fromBase64(pub.toLatin1());
     if (der.isEmpty() || !key.value("rsa_code").isString() || !key.value("rsa_flag").isString())
-        throw QString("OA 未提供完整 RSA 參數。");
+        throw QString("OA 未提供完整 RSA 参数。");
     QByteArray input = (value + key.value("rsa_code").toString()).toUtf8(), out;
     bool ok = false;
 #ifdef Q_OS_WIN
@@ -63,7 +63,7 @@ QString encrypt(const QString &value, const QJsonObject &key) {
     OPENSSL_cleanse(input.data(), size_t(input.size()));
 #endif
     if (!ok)
-        throw QString("無法加密登入資料，請核對 OA 公鑰格式及帳密長度。");
+        throw QString("无法加密登录数据，请核对 OA 公钥格式及账号和密码长度。");
     return QString::fromLatin1(out.toBase64()) + key.value("rsa_flag").toString();
 }
 #ifdef Q_OS_WIN

@@ -1,4 +1,5 @@
 #pragma once
+#include "review.h"
 #include <QtNetwork>
 #include <functional>
 
@@ -18,8 +19,18 @@ class OaClient final : public QObject {
     }
     static QString originFor(QString text);
     void login(QString origin, QString username, QString password, bool remember, Done finished);
+    QString site() const {
+        return origin;
+    }
+    using People = QMap<QString, QString>;
+    using PeopleResult = std::function<void(People, QString)>;
+    using Download = std::function<void(QByteArray, QString)>;
+    void profile(std::function<void(QString, QString, QString)> cb);
+    void department(PeopleResult cb);
+    void attachment(QString link, Download cb);
     void logout();
     void cancel();
+    void shutdown();
     void fetch(QString query, Result callback);
 
   private:
@@ -28,7 +39,10 @@ class OaClient final : public QObject {
     QNetworkAccessManager net;
     QPointer<QNetworkReply> active;
     QString origin, account, secret, query;
-    Done logged;
+    Done logged, failure;
+    bool beginRead(Done onError);
+    void readPage(QString key, int page, People people, PeopleResult cb);
+    void endRead();
     Result result;
     bool signedIn = false, running = false, remember = false, authPhase = false, retried = false,
          keyRetried = false;

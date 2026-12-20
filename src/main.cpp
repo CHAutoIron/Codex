@@ -1,16 +1,24 @@
 #include "dialogs.h"
 #include "window.h"
-static void seed(const Fields &fields, QString path) {
-    Store db(fields);
-    QStringList companies{"澄川機電", "霽光精密", "南嶼自動化", "松原電機", "澄川機電", "藍杉工業",
-                          "華庭智造", "海岑動力", "上禾電氣",   "霽光精密", "沐辰科技", "南嶼自動化",
-                          "嶺東裝備", "景旭電子", "華庭智造",   "山河電控"};
-    QStringList elec{"林予安", "周恆", "陳嘉禾"}, mech{"江沐青", "許之遠", "沈樂"};
+static void seed(QString path) {
+    QStringList companies{"澄川机电", "霁光精密", "南屿自动化", "松原电机", "澄川机电", "蓝杉工业",
+                          "华庭智造", "海岑动力", "上禾电气",   "霁光精密", "沐辰科技", "南屿自动化",
+                          "岭东装备", "景旭电子", "华庭智造",   "山河电控"};
+    QStringList elec{"林予安", "周恒", "陈嘉禾"}, mech{"江沐青", "许之远", "沈乐"};
+    QJsonObject team;
+    for (const auto &name : elec + mech)
+        team[QString::number(team.size() + 1)] =
+            QJsonObject{{"name", name}, {"owner", name}, {"role", elec.contains(name) ? "电气" : "结构"}};
+    QFile roster(QDir(path).filePath("engineers.json"));
+    if (!roster.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+        roster.write(QJsonDocument(team).toJson()) < 0)
+        throw QString("无法生成示例名单。");
     for (int i = 0; i < companies.size(); ++i) {
         Record r;
         auto when = QDateTime::currentDateTime().addDays(-i / 2);
         when.setTime(QTime(15 - (i % 2) * 5, 26 - i));
-        r.id = "MG-" + when.toString("yyyyMMdd") + "-" + QString::number(17 - i).rightJustified(3, '0');
+        const QString prefix = i % 2 ? "MGSJ-" : (i % 4 ? "8P-" : "8A-");
+        r.id = prefix + when.toString("yyyyMMdd") + "-" + QString::number(17 - i).rightJustified(3, '0');
         r.customer = companies.at(i);
         r.imported = when.toUTC().toString(Qt::ISODateWithMs);
         r.fetched = r.imported;
@@ -22,7 +30,9 @@ static void seed(const Fields &fields, QString path) {
         r.mDone = !r.mechanical.isEmpty() && (i % 4 == 3 || i == 6 || i == 10);
         r.eDone = !r.electric.isEmpty() && (i % 4 == 3 || i == 2 || i == 10);
         r.due = when.date().addDays(5).toString(Qt::ISODate);
+        r.order["业务经理"] = i % 3 ? "程悦" : "吴明远";
         r.demand = {{"客户", r.customer},
+                    {"申请人", i % 2 ? "苏晓" : "罗青"},
                     {"测试功能", i % 2 ? "交耐、匝间、电阻" : "绝缘、电阻、电感、转向"},
                     {"系统形式", i % 2 ? "立式机柜" : "双工位测试系统"},
                     {"主机形式", "M4 搭系统"},
@@ -34,7 +44,18 @@ static void seed(const Fields &fields, QString path) {
                       {"软件负责人意见", "增加测试结果导出项。"},
                       {"产品负责人意见", "按确认的技术方案执行。"},
                       {"订单组长二次审核", "待样件到位后复核。"}};
-        db.save(path, r, WriteMode::New, "範例小組");
+        if (i == 2 || i == 7) {
+            r.initialChanged = true;
+            r.previousInitial = "按原接线图编写。";
+            r.opinions["订单组长初审"] = "增加端子说明，按新版接线图编写。";
+            r.note = "请核对接线图版本。";
+        }
+        r.revision = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        r.history.append(QJsonObject{{"at", r.imported}, {"by", "示例小组"}, {"action", "创建示例"}});
+        QFile file(QDir(path).filePath(Store::filename(r.id)));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+            file.write(QJsonDocument(r.json()).toJson()) < 0)
+            throw QString("无法生成示例。");
     }
 }
 int main(int argc, char **argv) {
@@ -45,21 +66,21 @@ int main(int argc, char **argv) {
     theme(app);
     Fields fields;
     if (!fields.load(app.applicationDirPath() + "/config/fields.json")) {
-        Dialogs::info(nullptr, "啟動失敗", "找不到有效的 config/fields.json，請完整解壓縮應用程式資料夾。");
+        Dialogs::info(nullptr, "启动失败", "找不到有效的 config/fields.json，请完整解压缩应用程序文件夹。");
         return 2;
     }
     QTemporaryDir temp;
     QString local = demo ? temp.path()
                          : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/library";
     if (local.isEmpty() || !QDir().mkpath(local)) {
-        Dialogs::info(nullptr, "啟動失敗", "無法建立本機工作區。");
+        Dialogs::info(nullptr, "启动失败", "无法创建本机工作区。");
         return 3;
     }
     if (demo) {
         try {
-            seed(fields, local);
+            seed(local);
         } catch (const QString &e) {
-            Dialogs::info(nullptr, "範例初始化失敗", e);
+            Dialogs::info(nullptr, "示例初始化失败", e);
             return 4;
         }
     }

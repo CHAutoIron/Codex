@@ -8,7 +8,7 @@
       "value": "103",
       "specialobj": [
         {
-          "name": "範例科技"
+          "name": "示例科技"
         }
       ]
     },
@@ -38,7 +38,7 @@
       "specialobj": {
         "filedatas": [
           {
-            "filename": "圖紙_A.pdf",
+            "filename": "图纸_A.pdf",
             "size": 1242
           }
         ]

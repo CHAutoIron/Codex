@@ -1,21 +1,43 @@
 #include "dialogs.h"
 #include "window.h"
+#include "security.h"
 
 void Window::message(QString s) {
     feedback->setText(s);
     feedback->setToolTip(s.toHtmlEscaped());
 }
 void Window::status() {
-    notice->setText(oa.online() ? "●  已登入" : oa.busy() ? "正在連線…" : "離線可用");
-    auth->setText(oa.online() ? "登出 OA" : "登入 OA");
-    identity->setText(me + "  ·  設定");
-    location->setText(demo ? "範例工作區" : dir == local ? "本機工作區" : "自訂工作區");
+    if (!demo && !oa.online() && !me.isEmpty())
+        updateIdentity();
+    for (auto control : adminControls)
+        control->setEnabled(admin);
+    mailButton->setVisible(!demo && (admin || !userId.isEmpty()));
+    identity->setText(admin ? "管理员设置" : "管理员登录");
+    identity->setStyleSheet(admin ? "QPushButton{background:#e3f6ef;color:#076d50;}" : "");
+    identity->setToolTip(admin ? "管理模式已开启，点击可退出管理" : "登录管理员并设置工作区");
+    roleHint->setText(admin ? "管理模式    双击编辑分工    Ctrl / Shift 多选" : "可筛选和编辑备注");
+    roleHint->setVisible(admin || !me.isEmpty());
+    avatar->setText(me.isEmpty() ? "客" : me.right(2));
+    avatar->setToolTip(userId.isEmpty() ? "未登录" : html("OA ID " + userId));
+    avatar->setAccessibleName(me.isEmpty() ? "未登录" : me);
+    notice->setText(oa.online() ? "●  已登录" : oa.busy() ? "正在连接…" : "离线可用");
+    auth->setText(oa.online() ? "退出 OA" : "登录 OA");
+    location->setText(demo                   ? "示例工作区"
+                      : dir == local         ? "本机工作区"
+                      : dir.startsWith("//") ? "局域网共享"
+                                             : "自定义工作区");
     location->setToolTip(QDir::toNativeSeparators(dir));
-    cancel->setVisible(batch || oa.busy());
+    cancel->setVisible(batch || downloading || oa.busy());
 }
 bool Window::ready() {
-    if (working || oa.busy() || batch) {
-        message("正在處理其他操作，請稍候。");
+    if (closing)
+        return false;
+    if (scan.busy()) {
+        message("正在读取工作目录，可随时关闭窗口。");
+        return false;
+    }
+    if (working || downloading || oa.busy() || batch) {
+        message("正在处理其他操作，请稍候。");
         return false;
     }
     return true;
@@ -32,13 +54,16 @@ void Window::run(std::function<void()> task, std::function<void(QString)> then) 
             } catch (const QString &s) {
                 error = s;
             } catch (const std::exception &) {
-                error = "資料處理失敗，請確認檔案格式及可用記憶體。";
+                error = "数据处理失败，请确认文件格式及可用内存。";
             }
             QMetaObject::invokeMethod(
                 this,
                 [this, then, error] {
                     working = false;
+                    const bool requested = std::exchange(closeAfterSave, false);
                     then(error);
+                    if (requested && error.isEmpty())
+                        close();
                 },
                 Qt::QueuedConnection);
         },
@@ -48,9 +73,10 @@ void Window::alert(const QList<Record> &records) {
     if (demo || !tray || me.isEmpty())
         return;
     QHash<QString, int> next;
+    const auto owner = currentOwner();
     int newly = 0, late = 0;
     for (const auto &r : records) {
-        int roles = r.pendingFor(me);
+        int roles = r.pendingFor(owner);
         if (roles == 0)
             continue;
         int old = priorTasks.value(r.id, 0);
@@ -61,132 +87,158 @@ void Window::alert(const QList<Record> &records) {
         next.insert(r.id, roles | (r.overdue() ? 4 : 0));
     }
     priorTasks.swap(next);
-    if (newly || late)
-        tray->showMessage("AIOA · 我的待辦",
-                          QString("%1 筆新指派或未完成，%2 筆逾期提醒。點選檢視。").arg(newly).arg(late));
+    if (newly || late) {
+        trayMail = false;
+        tray->showMessage("AIOA · 我的待办",
+                          QString("%1 条新指派或未完成，%2 条逾期提醒。点击查看。").arg(newly).arg(late));
+    }
 }
-void Window::reload(bool force, QString focus) {
-    if (working)
+void Window::reload(bool force, QString focus, QString resultMessage) {
+    if (closing || working || scan.busy())
         return;
+    if (force)
+        checkMailbox(true);
     auto snap = std::make_shared<Snapshot>();
-    run([this, snap, path = dir, force] { *snap = store.scan(path, force); },
-        [this, snap, force, focus](QString e) {
+    if (!loaded && !unavailable)
+        message("正在读取工作目录，可随时关闭窗口。");
+    scan.start(
+        [db = store, snap, path = dir, force] { *snap = db->scan(path, force); },
+        [this, snap, force, focus, resultMessage](QString e) {
+            const bool recovered = unavailable;
+            unavailable = !e.isEmpty();
+            if (admin && (!snap->administrator || !e.isEmpty())) {
+                lockAdmin();
+            }
             if (!e.isEmpty()) {
-                message(e);
-                if (force)
-                    Dialogs::info(this, "無法開啟工作區", e + " 可由右上角的設定切換工作目錄。");
+                message(e + " 将自动重试，可登录管理员切换目录。");
                 return;
             }
-            bool changed =
-                force || !loaded || snap->items.size() != model.items.size() || lastDay != QDate::currentDate();
+            bool changed = force || !loaded || snap->items.size() != workspaceRows.size() ||
+                           snap->engineers.entries != engineers.entries || lastDay != QDate::currentDate();
             lastDay = QDate::currentDate();
             if (!changed)
                 for (int i = 0; i < snap->items.size(); ++i)
-                    if (snap->items.at(i).revision != model.items.at(i).revision) {
+                    if (snap->items.at(i).revision != workspaceRows.at(i).revision) {
                         changed = true;
                         break;
                     }
+            engineers = snap->engineers;
+            if (snap->tasks != tasks) {
+                tasks = snap->tasks;
+                showTasks();
+                updatePeople();
+            }
             if (changed) {
                 alert(snap->items);
                 updateRows(snap->items, focus);
             }
-            if (!loaded || force)
-                message(demo ? "這是虛構資料。可試用分工、篩選與匯出，關閉後不保留變更。"
-                             : "每 12 秒檢查工作區更新    ·    Ctrl + F 搜尋    ·    Ctrl + E 匯出");
+            if (!resultMessage.isEmpty())
+                message(resultMessage);
+            else if (!loaded || force || recovered)
+                message(demo ? "这是虚构数据。可试用分工、筛选与导出，关闭后不保留变更。"
+                             : "每 12 秒检查工作区更新    ·    Ctrl + F 搜索    ·    F5 刷新");
             else if (changed && focus.isEmpty())
-                message("已同步工作區的修改。");
+                message("已同步工作区的修改。");
             if (!snap->warnings.isEmpty()) {
-                message(QString("略過 %1 筆異常檔案，按 F5 查看詳情。").arg(snap->warnings.size()));
+                message(QString("跳过 %1 条异常文件，按 F5 查看详情。").arg(snap->warnings.size()));
                 if (force)
-                    Dialogs::info(this, "部分資料未載入", "無法讀取部分記錄，已保留原檔。", snap->warnings);
+                    Dialogs::info(this, "部分数据未加载", "无法读取部分记录，已保留原文件。", snap->warnings);
             }
             loaded = true;
+        },
+        [this] {
+            unavailable = true;
+            message("工作目录响应较慢。可继续等待、关闭窗口或登录管理员切换至本机工作区。");
         });
 }
 void Window::configure() {
-    if (!ready() || demo)
+    if (demo || !requireAdmin())
         return;
-    auto path = dir, name = me;
-    auto people = members;
-    if (Dialogs::preferences(this, path, name, people, local))
-        applyWorkspace(path, name, people);
+    auto path = dir;
+    if (!Dialogs::preferences(this, path, me, local))
+        return;
+    if (path == dir)
+        return;
+    if (!requireAdmin())
+        return;
+    applyWorkspace(path);
 }
-void Window::applyWorkspace(QString path, QString user, QStringList people) {
+void Window::applyWorkspace(QString path) {
     auto snap = std::make_shared<Snapshot>();
-    message("正在讀取工作區…");
-    run([this, snap, path] { *snap = store.scan(path, true); },
-        [this, snap, path, user, people](QString err) {
-            if (!err.isEmpty()) {
-                message(err);
-                Dialogs::info(this, "未切換工作區", err);
-                return;
-            }
-            dir = path;
-            me = user;
-            members = people;
-            cfg.setValue("path", dir);
-            cfg.setValue("me", me);
-            cfg.setValue("members", members);
-            search->clear();
-            group->button(0)->setChecked(true);
-            status();
-            loaded = true;
-            priorTasks.clear();
-            alert(snap->items);
-            updateRows(snap->items);
-            message("工作區已就緒  ·  " + QDir::toNativeSeparators(dir));
-            if (!snap->warnings.isEmpty())
-                Dialogs::info(this, "注意", "部分記錄無法載入。", snap->warnings);
-        });
+    if (path != dir)
+        lockAdmin();
+    message("正在读取工作区…");
+    scan.start([db = store, snap, path] { *snap = db->scan(path, true); },
+               [this, snap, path](QString err) {
+                   if (!err.isEmpty()) {
+                       message(err);
+                       Dialogs::info(this, "未切换工作区", err);
+                       return;
+                   }
+                   clearMailbox();
+                   unavailable = false;
+                   dir = path;
+                   tasks = snap->tasks;
+                   showTasks();
+                   engineers = snap->engineers;
+                   cfg.setValue("path", dir);
+                   cfg.remove("me");
+                   resetFilters();
+                   search->clear();
+                   group->button(0)->setChecked(true);
+                   status();
+                   loaded = false;
+                   priorTasks.clear();
+                   alert(snap->items);
+                   updateRows(snap->items);
+                   checkMailbox(true);
+                   loaded = true;
+                   message("工作区已就绪  ·  " + QDir::toNativeSeparators(dir));
+                   if (!snap->warnings.isEmpty())
+                       Dialogs::info(this, "注意", "部分记录无法加载。", snap->warnings);
+               });
 }
 void Window::editRecord(bool create) {
-    if (!ready())
+    if (!ready() || !requireAdmin())
         return;
     Record r;
     auto rows = selected();
     if (!create && rows.isEmpty())
         return;
-    QStringList people = members;
-    people << me;
-    for (const auto &x : std::as_const(model.items))
-        people << x.electric << x.mechanical;
-    people.removeAll("");
-    people.removeDuplicates();
-    people.sort();
     if (!create) {
         if (rows.size() > 1) {
-            fillOwners(rows, people);
+            fillOwners(rows);
             return;
         }
         r = rows.first();
     }
-    if (!Dialogs::edit(this, r, people, create))
+    if (!Dialogs::edit(this, r, engineers, create))
         return;
-    message("正在儲存分工…");
+    message("正在保存分工…");
     run([this, r, create, path = dir,
-         user = me] { store.save(path, r, create ? WriteMode::New : WriteMode::EditGuide, user); },
+         user = me] { store->save(path, r, create ? WriteMode::New : WriteMode::EditGuide, user); },
         [this, r, create](QString e) {
             if (!e.isEmpty()) {
-                QStringList draft{"未儲存草稿",    r.id,  "電氣 " + r.electric, "結構 " + r.mechanical,
+                QStringList draft{"未保存草稿",    r.id,  "电气 " + r.electric, "结构 " + r.mechanical,
                                   "期限 " + r.due, r.note};
-                Dialogs::info(this, "儲存未完成", e + " 可從詳細資料複製未儲存的內容。", draft);
+                Dialogs::info(this, "保存未完成", e + " 可从详细信息复制未保存的内容。", draft);
             }
             reload(true, e.isEmpty() && create ? r.id : QString());
         });
 }
-void Window::fillOwners(QList<Record> rows, QStringList people) {
-    QString e, m;
-    if (!Dialogs::assign(this, int(rows.size()), people, e, m))
+void Window::fillOwners(QList<Record> rows) {
+    QString e, m, due;
+    if (!Dialogs::assign(this, int(rows.size()), engineers, e, m, due))
         return;
     auto result = std::make_shared<Report>();
-    message("正在依序儲存分工…");
+    message("正在依序保存分工…");
     run(
-        [this, rows, path = dir, user = me, e, m, result] {
+        [this, rows, path = dir, user = me, e, m, due, result] {
             for (auto r : rows) {
-                if (!r.fillVacancies(e, m))
+                if (!r.fillVacancies(e, m, due))
                     continue;
                 try {
-                    store.save(path, r, WriteMode::EditGuide, user);
+                    store->save(path, r, WriteMode::EditGuide, user);
                     result->saved++;
                 } catch (const QString &error) {
                     result->issues << r.id + "  " + error;
@@ -194,47 +246,119 @@ void Window::fillOwners(QList<Record> rows, QStringList people) {
             }
         },
         [this, result, total = rows.size()](QString error) {
-            QString summary = QString("已更新 %1 筆，保留 %2 筆原分工，寫入失敗 %3 筆。")
+            QString summary = QString("已更新 %1 条，保留 %2 条原分工，写入失败 %3 条。")
                                   .arg(result->saved)
                                   .arg(total - result->saved - result->issues.size())
                                   .arg(result->issues.size());
-            Dialogs::info(this, "批次指派", error.isEmpty() ? summary : error, result->issues);
+            Dialogs::info(this, "批量指派", error.isEmpty() ? summary : error, result->issues);
             reload(true);
         });
 }
 void Window::importFile() {
-    if (!ready())
+    if (!ready() || !requireAdmin())
         return;
-    auto file = QFileDialog::getOpenFileName(this, "匯入評審", {}, "JSON / JSONL (*.json *.jsonl)");
+    auto file = QFileDialog::getOpenFileName(this, "导入评审", {}, "数据文件 (*.xlsx *.json *.jsonl)");
     if (file.isEmpty())
         return;
     auto out = std::make_shared<Report>();
-    message("正在匯入檔案…");
-    run([this, out, file, path = dir, user = me] { *out = store.importFile(file, path, user); },
+    message("正在导入文件…");
+    run([this, out, file, path = dir, user = me] { *out = store->importFile(file, path, user); },
         [this, out](QString e) {
             if (!e.isEmpty()) {
                 message(e);
-                Dialogs::info(this, "匯入失敗", e);
+                Dialogs::info(this, "导入失败", e);
                 return;
             }
             finishReport(*out);
         });
 }
+void Window::pasteSheet() {
+    if (!requireAdmin())
+        return;
+    QDialog dialog(this);
+    dialog.setWindowTitle("从 Excel/WPS 粘贴");
+    dialog.resize(700, 465);
+    auto layout = new QVBoxLayout(&dialog);
+    auto hint = label("在“硬件”或“需升级指南明细-工艺更新”中，从第 2 "
+                      "行表头开始选中完整数据区域。复制后在下方按 Ctrl+V。请勿选择整张空白工作表。",
+                      "muted");
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    auto input = new QPlainTextEdit;
+    input->setObjectName("sheetCells");
+    input->setLineWrapMode(QPlainTextEdit::NoWrap);
+    input->setPlaceholderText("在这里粘贴表头和数据，保留所有列");
+    input->setTabChangesFocus(true);
+    layout->addWidget(input, 1);
+    auto summary = label("先检查数据，再确认导入。检查不会修改工作区。", "muted");
+    summary->setObjectName("pasteSummary");
+    summary->setWordWrap(true);
+    layout->addWidget(summary);
+    auto buttons = new QHBoxLayout;
+    buttons->addStretch();
+    auto cancel = button("取消");
+    auto preview = button("检查数据", "", "accent");
+    auto apply = button("确认导入", "", "primary");
+    apply->setEnabled(false);
+    for (auto b : {cancel, preview, apply})
+        buttons->addWidget(b);
+    layout->addLayout(buttons);
+    auto book = std::make_shared<Workbook>();
+    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(input, &QPlainTextEdit::textChanged, &dialog, [=] {
+        apply->setEnabled(false);
+        summary->setText("点击“检查数据”核对表格类型和行数。");
+    });
+    connect(preview, &QPushButton::clicked, &dialog, [=] {
+        apply->setEnabled(false);
+        try {
+            *book = Workbook::fromCells(input->toPlainText());
+            const bool production = book->rows.first().record.category() == ReviewType::Production;
+            summary->setText(QString("%1  ·  可导入 %2 行，异常 %3 行。确认后按单号合并。%4")
+                                 .arg(production ? "生产问题" : "建单明细")
+                                 .arg(book->rows.size())
+                                 .arg(book->issues.size())
+                                 .arg(book->issues.isEmpty() ? QString() : "\n" + book->issues.first()));
+            apply->setEnabled(true);
+        } catch (const QString &error) {
+            summary->setText(error);
+        }
+    });
+    connect(apply, &QPushButton::clicked, &dialog, &QDialog::accept);
+    if (dialog.exec() != QDialog::Accepted || !apply->isEnabled() || !requireAdmin())
+        return;
+    auto out = std::make_shared<Report>();
+    message("正在合并表格记录…");
+    run([this, book, out, path = dir, user = me] { *out = store->importRows(*book, path, user); },
+        [this, out](QString error) {
+            if (error.isEmpty())
+                finishReport(*out);
+            else {
+                message(error);
+                Dialogs::info(this, "表格导入失败", error);
+            }
+        });
+}
+
 void Window::finishReport(const Report &r) {
-    QString text = QString("成功寫入 %1 筆，略過或未完成 %2 筆。").arg(r.saved).arg(r.issues.size());
+    QString text = QString("写入 %1 条，更新 %2 条，跳过已有 %3 条，异常 %4 条。")
+                       .arg(r.saved)
+                       .arg(r.updated)
+                       .arg(r.skipped)
+                       .arg(r.issues.size());
     if (!r.issues.isEmpty())
-        Dialogs::info(this, "匯入結果", text + " 請展開詳細資料查看原因。", r.issues);
+        Dialogs::info(this, "导入结果", text + " 请展开详细信息查看原因。", r.issues);
     message(text);
     reload(false, r.lastId);
 }
 void Window::exportSelected(bool ai) {
-    if (!ready())
+    if (!ready() || !requireAdmin())
         return;
     auto list = selected();
     if (list.isEmpty())
         return;
     QString ext = ai ? ".jsonl" : ".json";
-    QString path = QFileDialog::getSaveFileName(this, QString("匯出已選的 %1 筆評審").arg(list.size()),
+    QString path = QFileDialog::getSaveFileName(this, QString("导出已选的 %1 条评审").arg(list.size()),
                                                 "AIOA-" + QDate::currentDate().toString("yyyyMMdd") + ext,
                                                 ai ? "JSONL (*.jsonl)" : "JSON (*.json)");
     if (path.isEmpty())
@@ -242,44 +366,58 @@ void Window::exportSelected(bool ai) {
     if (!path.endsWith(ext, Qt::CaseInsensitive)) {
         path += ext;
         if (QFileInfo::exists(path)) {
-            Dialogs::info(this, "檔案已存在", "請指定另一個檔名。");
+            Dialogs::info(this, "文件已存在", "请指定另一个文件名。");
             return;
         }
     }
     auto n = std::make_shared<int>();
-    message("正在匯出…");
-    run([this, n, list, ai, path] { *n = store.exportFile(path, list, ai); },
+    message("正在导出…");
+    run([this, n, list, ai, path, workspace = dir] { *n = store->exportFile(workspace, path, list, ai); },
         [this, n, count = list.size()](QString e) {
             if (!e.isEmpty()) {
-                Dialogs::info(this, "匯出未完成", e);
+                Dialogs::info(this, "导出未完成", e);
                 message(e);
             } else
-                message(QString("已匯出 %1 筆，略過 %2 筆。").arg(*n).arg(count - *n));
+                message(QString("已导出 %1 条，跳过 %2 条。").arg(*n).arg(count - *n));
         });
 }
-void Window::login(std::function<void()> after) {
+void Window::login(std::function<void()> after, bool useSaved) {
     if (demo || !ready())
         return;
     LoginInfo info;
-    if (!Dialogs::login(this, info))
+    if (useSaved && cfg.value("oa/automatic").toBool()) {
+        const auto site = OaClient::originFor(cfg.value("oa/site").toString());
+        const auto user = cfg.value("oa/user").toString();
+        if (!site.isEmpty() && !user.isEmpty())
+            info = {site, user, Security::read(site, user), true, true};
+    }
+    if (info.password.isEmpty() && !Dialogs::login(this, info))
         return;
-    message("正在建立 OA 工作階段…");
+    message("正在创建 OA 会话…");
     oa.login(info.site, info.user, info.password, info.remember,
-             [this, after, user = info.user, remember = info.remember, site = info.site](QString e) {
+             [this, after, user = info.user, remember = info.remember, automatic = info.automatic,
+              site = info.site](QString e) {
                  status();
                  if (!e.isEmpty()) {
+                     cfg.remove("oa/automatic");
                      message(e);
-                     Dialogs::info(this, "登入未完成", e);
+                     Dialogs::info(this, "登录未完成", e);
                      return;
                  }
                  cfg.setValue("oa/site", site);
+                 cfg.setValue("oa/automatic", automatic);
                  if (remember)
                      cfg.setValue("oa/user", user);
                  else
                      cfg.remove("oa/user");
-                 message("已登入 " + site + "，可以查詢評審單號。");
-                 if (after)
-                     after();
+                 oa.profile([this, after](QString name, QString id, QString error) {
+                     updateIdentity(name, id);
+                     status();
+                     message(error.isEmpty() ? "已登录 OA · " + name : error);
+                     if (after && oa.online())
+                         after();
+                 });
+                 status();
              });
     status();
 }
@@ -287,12 +425,25 @@ void Window::ensureLogin(std::function<void()> action) {
     if (oa.online())
         action();
     else
-        login(action);
+        login(action, true);
 }
-void Window::start(QStringList ids) {
-    if (ids.isEmpty() || !ready())
+void Window::start(QStringList ids, bool updateAll) {
+    if (!requireAdmin())
         return;
-    queue = std::move(ids);
+    queue.clear();
+    flagged = 0;
+    updatingAll = updateAll;
+    if (updateAll) {
+        // 按工作区快照逐条查询，不受筛选、排序或选中行影响。
+        for (const auto &r : std::as_const(model.items))
+            if (batchReview(r.id))
+                queue.append({r.requestId.isEmpty() ? r.id : r.requestId, r.id});
+    } else {
+        for (const auto &id : std::as_const(ids))
+            queue.append({id, numericId(id) ? QString() : id});
+    }
+    if (queue.isEmpty())
+        return;
     batch = true;
     stopping = false;
     index = 0;
@@ -301,20 +452,34 @@ void Window::start(QStringList ids) {
     advance();
 }
 void Window::advance() {
+    if (closing)
+        return;
     if (stopping || index >= queue.size() || !oa.online()) {
         if (index < queue.size())
             for (int i = index; i < queue.size(); ++i)
-                report.issues << queue.at(i) + "  未執行";
+                report.issues << queue.at(i).input + "  未运行";
         batch = false;
         queue.clear();
         status();
-        finishReport(report);
+        if (!updatingAll) {
+            finishReport(report);
+            return;
+        }
+        const auto text = QString("已更新 %1 条评审，其中 %2 条评审变更待处理，未更新 %3 条。")
+                              .arg(report.saved)
+                              .arg(flagged)
+                              .arg(report.issues.size());
+        message(text);
+        if (!report.issues.isEmpty())
+            Dialogs::info(this, "更新评审结果", text, report.issues);
+        reload(false, {}, text);
         return;
     }
-    QString q = queue.at(index++);
+    const auto query = queue.at(index++);
+    const auto q = query.expected.isEmpty() ? query.input : query.expected;
     status();
-    message(QString("正在查詢  %1 / %2     %3").arg(index).arg(queue.size()).arg(q));
-    oa.fetch(q, [this, q](QJsonObject obj, QString rid, QString error) {
+    message(QString("正在查询  %1 / %2     %3").arg(index).arg(queue.size()).arg(q));
+    oa.fetch(query.input, [this, q, query](QJsonObject obj, QString rid, QString error) {
         if (!error.isEmpty()) {
             report.issues << q + "  " + error;
             QTimer::singleShot(500, this, &Window::advance);
@@ -322,17 +487,43 @@ void Window::advance() {
         }
         auto result = std::make_shared<Record>();
         run(
-            [this, obj, rid, q, result, path = dir, who = me] {
-                auto record = store.fields.parse(obj, rid, numericId(q) ? QString() : q);
-                *result = store.save(path, record, WriteMode::RefreshOA, who);
+            [this, obj, rid, query, result, path = dir, who = me, updateAll = updatingAll] {
+                auto record = store->fields.parse(obj, rid, query.expected);
+                *result = store->save(path, record,
+                                      updateAll ? WriteMode::UpdateExisting : WriteMode::RefreshOA, who);
             },
             [this, q, result](QString e) {
                 if (e.isEmpty()) {
                     report.saved++;
+                    if (result->hasChanges())
+                        ++flagged;
                     report.lastId = result->id;
                 } else
                     report.issues << q + "  " + e;
                 QTimer::singleShot(500, this, &Window::advance);
             });
     });
+}
+
+void Window::reopenGuide() {
+    if (!requireAdmin())
+        return;
+    const auto rows = selected();
+    if (rows.size() != 1 || !rows.first().hasChanges())
+        return;
+    auto record = rows.first();
+    if (Dialogs::reopen(this, record))
+        resolveChange(record, WriteMode::ReopenGuide);
+}
+
+void Window::resolveChange(Record record, WriteMode mode) {
+    run([this, record, mode, path = dir, actor = me] { store->save(path, record, mode, actor); },
+        [this, record, mode](QString error) {
+            if (!error.isEmpty()) {
+                if (mode == WriteMode::ReminderSent)
+                    error.prepend("站内提醒已发出，但未保存处理结果，请先核对消息，避免重复发送。\n");
+                Dialogs::info(this, "未保存评审变更处理结果", error);
+            }
+            reload(true, error.isEmpty() && mode == WriteMode::ReopenGuide ? record.id : QString());
+        });
 }

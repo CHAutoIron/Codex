@@ -3,7 +3,7 @@ QString html(QString s) {
     return s.toHtmlEscaped().replace("\n", "<br>");
 }
 QStringList views() {
-    return {"全部", "待指派", "編寫中", "已完成", "我的待辦", "已逾期"};
+    return {"全部", "待指派", "编写中", "已完成", "我的待办", "已逾期"};
 }
 QIcon brand() {
     QIcon icon;
@@ -108,12 +108,19 @@ QLabel *label(QString text, QString name) {
     return l;
 }
 void theme(QApplication &app) {
+    QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::China));
+    auto translator = new QTranslator(&app);
+    if (translator->load("qt_zh_CN", app.applicationDirPath() + "/translations") ||
+        translator->load("qtbase_zh_CN", app.applicationDirPath() + "/translations") ||
+        translator->load("qtbase_zh_CN", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+        app.installTranslator(translator);
+    app.setApplicationVersion(AIOA_VERSION);
     app.setStyle("Fusion");
     QFont font;
 #ifdef Q_OS_WIN
-    font.setFamilies({"Microsoft JhengHei UI", "Microsoft YaHei UI", "Segoe UI"});
+    font.setFamilies({"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"});
 #else
-    font.setFamilies({"Noto Sans CJK TC", "Noto Sans CJK SC"});
+    font.setFamilies({"Noto Sans CJK SC", "Source Han Sans SC"});
 #endif
     font.setPixelSize(14);
     app.setFont(font);
@@ -153,10 +160,17 @@ void theme(QApplication &app) {
     QPushButton#flat:hover{background:#edf2fa;}
     QPushButton#accent{background:#eef4ff;color:#2153ca;border:1px solid #e2ebff;padding:6px 10px;}
     QPushButton#accent:hover{background:#dae7ff;}
-    QPushButton#pill{border:1px solid transparent;color:#536580;background:transparent;padding:7px 10px;}
+    QPushButton#module{background:transparent;color:#536580;font-size:15px;padding:10px 10px;border:none;border-bottom:3px solid transparent;border-radius:0;}
+    QPushButton#module:hover{background:#f4f7fc;}
+    QPushButton#module:checked{color:#2153ca;border-color:#2859d7;font-weight:700;}
+    QPushButton#category{padding:8px 9px;border-color:#dde4f0;color:#435572;}
+    QPushButton#category:checked{background:#203e77;color:white;border-color:#203e77;font-weight:600;}
+    QPushButton#pill{border:1px solid transparent;color:#536580;background:transparent;padding:6px 4px;font-size:13px;}
+    QPushButton#compare{color:#8c4809;background:#fff3d9;border:1px solid #ffe2a6;padding:5px;font-size:13px;}
+    QPushButton#compare:hover{background:#ffe7b7;}
     QPushButton#pill:hover{background:#eaf0fa;}
     QPushButton#pill:checked{color:#1f51c6;background:#e4edff;font-weight:700;}
-    QPushButton:disabled{color:#9aa8ba;background:#f5f7fa;border-color:#e2e7ec;}
+    QPushButton:disabled,QPushButton#primary:disabled,QPushButton#accent:disabled{color:#9aa8ba;background:#f5f7fa;border-color:#e2e7ec;}
     QPushButton::menu-indicator{width:0;height:0;}
     QMenu{border:1px solid #dce3ef;padding:5px;}
     QMenu::item{padding:8px 21px 8px 14px;}
@@ -166,7 +180,7 @@ void theme(QApplication &app) {
     QHeaderView{border:none;background:#f5f8fc;}
     QHeaderView::section{background:#f5f8fc;color:#5b6c83;font-weight:600;font-size:13px;text-align:left;border:none;border-bottom:1px solid #e2e9f1;padding:10px 4px 10px 10px;}
     QTabWidget::pane{border:none;border-top:1px solid #e1e7f0;top:-1px;}
-    QTabBar::tab{margin-right:10px;padding:10px 4px;color:#64748b;border-bottom:2px solid transparent;}
+    QTabBar::tab{margin-right:5px;padding:10px 2px;color:#64748b;border-bottom:2px solid transparent;}
     QTabBar::tab:selected{color:#2153cd;border-bottom:2px solid #285bdb;font-weight:700;}
     QTextBrowser{background:white;border:0;padding:0;}
     QFrame#rule{background:#e6edf5;border:none;max-height:1px;min-height:1px;}
@@ -186,9 +200,10 @@ void LibraryModel::replace(QList<Record> next, QStringList columns) {
     cols = std::move(columns);
     hay.clear();
     for (const auto &r : std::as_const(items)) {
-        QString s =
-            QStringList{r.id, r.customer, r.electric, r.mechanical, r.requestId, r.note, r.due}.join(' ');
-        for (const auto &obj : {r.demand, r.opinions})
+        QString s = QStringList{r.id,        r.reviewNumber(), r.customer, r.electric,     r.mechanical,
+                                r.requestId, r.note,           r.due,      r.requirement()}
+                        .join(' ');
+        for (const auto &obj : {r.demand, r.opinions, r.order})
             for (auto it = obj.begin(); it != obj.end(); ++it)
                 s += " " + it.key() + " " + joinValue(it.value());
         hay << s.toCaseFolded();
@@ -208,15 +223,24 @@ QVariant LibraryModel::data(const QModelIndex &i, int role) const {
     if (role == Qt::DisplayRole)
         return r.field(col);
     if (role == Qt::UserRole)
-        return col == "匯入日期" ? r.imported : r.field(col);
+        return col == "导入日期" ? r.imported : r.field(col);
     if (role == Qt::UserRole + 1)
         return col;
     if (role == Qt::UserRole + 2)
         return r.overdue();
     if (role == Qt::UserRole + 3)
-        return (col == "電氣負責人" && r.eDone) || (col == "結構負責人" && r.mDone);
+        return (col == "电气负责人" && r.eDone) || (col == "结构负责人" && r.mDone);
+    if (role == Qt::BackgroundRole && r.hasChanges())
+        return QColor("#fff2d5");
+    if (role == Qt::ToolTipRole && col == "评审单号" && r.category() == ReviewType::Production)
+        return QString("%1\n生产订单号  %2\n序列号  %3")
+            .arg(r.reviewNumber().isEmpty() ? "未提供评审单号" : r.reviewNumber(), r.field("生产订单号"),
+                 r.field("序列号"))
+            .toHtmlEscaped();
+    if (role == Qt::ToolTipRole && r.hasChanges() && i.column() == 0)
+        return r.id + "\n" + r.changeTitle() + "已变更，请在备注内容中处理。";
     if (role == Qt::ToolTipRole)
-        return (col == "匯入日期" ? localTime(r.imported) : r.field(col)).toHtmlEscaped().left(900);
+        return (col == "导入日期" ? localTime(r.imported) : r.field(col)).toHtmlEscaped().left(900);
     return {};
 }
 void Filter::apply(int category, QString search, QString person) {
@@ -225,7 +249,12 @@ void Filter::apply(int category, QString search, QString person) {
     me = person;
     invalidateFilter();
 }
-bool Filter::matches(const Record &r, int category) const {
+bool Filter::matchesPerson(const Record &r) const {
+    return (person.isEmpty() || r.assignedTo(person)) && (kind.isEmpty() || r.requirement() == kind) &&
+           (businessQuery.isEmpty() || r.businessManager().contains(businessQuery, Qt::CaseInsensitive) ||
+            r.demand.value("申请人").toString().contains(businessQuery, Qt::CaseInsensitive));
+}
+bool Filter::matchesState(const Record &r, int category) const {
     if (category == 0)
         return true;
     if (category == 4)
@@ -236,7 +265,9 @@ bool Filter::matches(const Record &r, int category) const {
 }
 bool Filter::filterAcceptsRow(int row, const QModelIndex &) const {
     const auto m = static_cast<const LibraryModel *>(sourceModel());
-    return matches(m->items.at(row), section) && (query.isEmpty() || m->hay.at(row).contains(query));
+    const auto &record = m->items.at(row);
+    return matchesPerson(record) && matchesType(record) && matchesState(record, section) &&
+           (query.isEmpty() || m->hay.at(row).contains(query));
 }
 void CellStyle::paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &index) const {
     p->save();
@@ -244,18 +275,22 @@ void CellStyle::paint(QPainter *p, const QStyleOptionViewItem &opt, const QModel
     p->setClipRect(rect);
     p->setRenderHint(QPainter::Antialiasing);
     bool sel = opt.state & QStyle::State_Selected;
-    p->fillRect(rect, sel ? QColor("#eaf1ff")
-                          : (opt.state & QStyle::State_MouseOver ? QColor("#f6f9fe") : QColor("#ffffff")));
-    if (sel && index.column() == 0)
-        p->fillRect(rect.x(), rect.y(), 3, rect.height(), QColor("#2b5fdd"));
+    const auto tint = index.data(Qt::BackgroundRole).value<QColor>();
+    if (tint.isValid())
+        p->fillRect(rect, sel ? QColor("#ffdf96") : tint);
+    else
+        p->fillRect(rect, sel ? QColor("#eaf1ff")
+                              : (opt.state & QStyle::State_MouseOver ? QColor("#f6f9fe") : QColor("#ffffff")));
+    if ((sel || tint.isValid()) && index.column() == 0)
+        p->fillRect(rect.x(), rect.y(), 3, rect.height(), QColor(sel ? "#2b5fdd" : "#e49421"));
     p->setPen(QColor("#eaf0f6"));
     p->drawLine(rect.bottomLeft(), rect.bottomRight());
     QString text = index.data().toString().replace("\n", " "), name = index.data(Qt::UserRole + 1).toString();
     auto f = opt.font;
     f.setPixelSize(13);
     p->setFont(f);
-    if (name == "指南進度") {
-        bool assigned = text == "編寫中", done = text == "已完成";
+    if (name == "指南进度") {
+        bool assigned = text == "编写中", done = text == "已完成";
         QColor color(done       ? "#087958"
                      : assigned ? "#2359c6"
                                 : "#a55b09"),
@@ -273,7 +308,7 @@ void CellStyle::paint(QPainter *p, const QStyleOptionViewItem &opt, const QModel
     } else {
         auto inset = rect.adjusted(11, 0, -6, 0);
         p->setPen(QColor("#253852"));
-        if (name == "評審單號") {
+        if (name == "评审单号") {
             p->setPen(QColor("#204fbc"));
             f.setWeight(QFont::DemiBold);
             p->setFont(f);
@@ -283,7 +318,7 @@ void CellStyle::paint(QPainter *p, const QStyleOptionViewItem &opt, const QModel
         if (name == "截止日期" && index.data(Qt::UserRole + 2).toBool())
             p->setPen(QColor("#bd3c25"));
         if (text.isEmpty()) {
-            text = name.endsWith("負責人") ? "未指派" : "—";
+            text = name.endsWith("负责人") ? "未指派" : "—";
             p->setPen(QColor("#8b99ac"));
         }
         if (index.data(Qt::UserRole + 3).toBool()) {

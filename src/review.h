@@ -1,27 +1,69 @@
 #pragma once
 #include <QtCore>
 
-// The only persisted structure. Auth/session objects never enter a Record.
+enum class ReviewType { All, New, Upgrade, Production, Other, Changed };
+bool batchReview(const QString &id);
+ReviewType reviewType(const QString &id);
+
+// Signed download URLs and session data never enter a Record.
+struct Attachment {
+    QString name, size, imageId, field;
+    static QList<Attachment> fromForm(QJsonObject obj);
+    static QString downloadLink(QJsonObject obj, const Attachment &file);
+};
+
+struct Engineers {
+    QJsonObject entries; // OA 用户 ID → 姓名及专业
+    QStringList names(QString role = {}) const;
+    QString owner(QString login, const QString &id) const;
+};
+
 struct Record {
     QString id, requestId, customer, imported, fetched;
-    QJsonObject demand, opinions;
-    QString electric, mechanical, due, note;
+    QJsonObject demand, opinions, order;
+    QList<Attachment> attachments;
+    QString electric, mechanical, due, note, kind;
+    bool manualDue = false, manualElectric = false, manualMechanical = false;
+    bool initialChanged = false, commentChanged = false, reopened = false;
+    QString previousInitial, previousComment;
+    bool hasChanges() const {
+        return initialChanged || commentChanged;
+    }
+    QString changeTitle() const;
+    QString revisionComment() const;
+    QString initialOpinion() const;
+    QString businessManager() const {
+        return order.value("业务经理").toString().trimmed();
+    }
+    ReviewType category() const {
+        return reopened && reviewType(id) != ReviewType::Production ? ReviewType::New : reviewType(id);
+    }
+    bool statusApplied = false, awaitingDispatch = false;
+    bool assignedTo(const QString &person) const;
+    // Production rows keep their own stable storage key even when they share a review.
+    QString reviewNumber() const;
+    QString requirement() const;
+    static QStringList productionFields();
+    static QStringList productionDefaults();
     bool eDone = false, mDone = false;
     QString revision;
     QJsonArray history;
     QString state() const;
     bool overdue() const;
-    bool fillVacancies(const QString &e, const QString &m);
+    bool fillVacancies(const QString &e, const QString &m, const QString &deadline = {});
     int pendingFor(const QString &person) const;
     bool mine(const QString &person) const;
     QString validate() const;
     QString field(const QString &label) const;
     QJsonObject json() const;
+    static bool supportsSchema(QJsonValue schema) {
+        return schema.toInt() == 1 || schema.toInt() == 2;
+    }
     static QStringList columns();
 };
 
 struct Fields {
-    QJsonObject roles, options;
+    QJsonObject roles, options, upgradeFields, upgradeRoles;
     QSet<QString> excluded, placeholders;
     bool load(const QString &path);
     Record parse(QJsonObject obj, QString requestId = {}, QString expected = {}) const;
@@ -39,3 +81,4 @@ QString lookupId(QJsonValue response, QString mark);
 QString clockNow();
 QString localTime(QString iso);
 QString personError(QString name);
+QStringList ownersOf(QString names);
