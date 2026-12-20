@@ -124,21 +124,10 @@ void Window::adminSettings() {
     add(3, 1, "导出训练样本 JSONL", "export", [this] { exportSelected(true); }, count > 0);
     add(-1, 0, "退出管理", "", [this] { lockAdmin(); });
     add(-1, 1, "修改密码", "", [this] { changePassword(); });
-    grid->addWidget(label("指南工作", "subtitle"), 5, 0, 1, 2);
-    add(
-        6, 0, "加载建单明细", "",
-        [this] {
-            navigation->button(1)->click();
-            loadSheet(Sheet::Orders);
-        },
-        !demo);
-    add(
-        6, 1, "加载生产问题", "",
-        [this] {
-            navigation->button(1)->click();
-            loadSheet(Sheet::Production);
-        },
-        !demo);
+    grid->addWidget(label("本地 XLSX 表格", "subtitle"), 4, 0, 1, 2);
+    add(5, 0, "加载建单明细", "folder", [this] { importFile(Sheet::Orders); }, !demo);
+    add(5, 1, "加载生产问题", "folder", [this] { importFile(Sheet::Production); }, !demo);
+    grid->addWidget(label("指南工作", "subtitle"), 6, 0, 1, 2);
     add(
         7, 0, "更新评审", "refresh",
         [this] {

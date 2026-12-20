@@ -27,7 +27,7 @@ class Window final : public QMainWindow {
     QLineEdit *business = new QLineEdit;
     QLabel *ownerLabel = label("按负责人筛选", "muted");
     QLabel *emptyTitle = label("", "heading"),
-           *emptyHint = label("在管理员设置中导入评审或加载表格。", "muted");
+           *emptyHint = label("在管理员设置中导入评审或加载本地 XLSX 表格。", "muted");
     QPushButton *kindFilter = button("类型 · 全部", "", "accent");
     QString userId;
     QLabel *avatar = label("客"), *roleHint = label("", "tiny");
@@ -35,8 +35,6 @@ class Window final : public QMainWindow {
     QHash<int, QString> selectedNames;
     QListWidget *files = new QListWidget;
     QPushButton *viewFile = button("查看附件", "", "accent");
-    QNetworkAccessManager downloads;
-    QPointer<QNetworkReply> downloading;
     QJsonArray tasks;
     QHash<int, QListWidget *> taskLists;
     QString improvement = "订单改进";
@@ -46,10 +44,7 @@ class Window final : public QMainWindow {
     void updatePeople();
     void updateIdentity(QString name = {}, QString id = {});
     void importPeople();
-    bool maintain();
-    void loadSheet(Sheet source);
-    void browserSheet(Sheet source, const QString &url);
-    void importSheet(Sheet source, QByteArray data, const QString &file = {});
+    void maintain();
     void openFile();
     void showFile(QString name, QByteArray data);
     std::shared_ptr<Store> store;
@@ -143,7 +138,7 @@ class Window final : public QMainWindow {
     void reload(bool force = false, QString focus = {}, QString resultMessage = {});
     void editRecord(bool create);
     void fillOwners(QList<Record> rows);
-    void importFile();
+    void importFile(Sheet source = Sheet::Auto);
     void pasteSheet();
     void exportSelected(bool ai);
     QList<Record> selected() const;

@@ -12,7 +12,7 @@
 
 五类意见沿用原定义。8772 电气、8773 结构、8774 软件、26658 产品、8775 订单组长二审。上述字段与本工作区的专业指南编写人分开保存。117 组选项字典直接转自所附程序，包含公司内部对照名称，请依内部数据管理。
 
-## V0.5.0.0 成员范围与工程师分类
+## V0.5.0.1 成员范围与工程师分类
 
 - 「管理员登录」是管理员密码验证的唯一入口。验证成功只切换身份。再次点击「管理员设置」可执行导入、同步、人员和配置操作。
 - 界面先根据登录用户缩小工作区记录范围，再创建列表、列选择项和统计。成员未登录时列表为空。指南使用 Record::assignedTo 精确匹配电气或结构负责人，含已完成工作。售后与优化任务匹配任务负责人。客户端过滤不能代替 SMB 权限。
@@ -21,12 +21,12 @@
 - 详情与筛选都通过 `Record::businessManager()` 读取建单明细的「业务经理」列，兼容已保存该列的旧工作区。升级表单的 field10443 单独保留在需求数据中。同一评审号采用首个非空经理名。表头包含「业务经理」且该单所有对应行为空时清空旧值，旧表无此列时保留。
 - 订单状态首次同步及变化时写入完成标志。schema 2 的指南新增「已同步订单状态」与「待重新指派」，用于区分自动进度与后续分工。重复加载保持人工设置。旧客户端可能丢失新增字段。
 
-## V0.5.0.0 批量更新
+## V0.5.0.1 批量更新
 
 - 「更新评审」使用 batchReview 筛选工作区中 8A、8P、PD 开头的记录，优先使用已有流程 ID，缺少时按单号查询。返回结果必须匹配预期单号和已保存的流程 ID。批量更新不能重新创建其他成员已删除的记录。
 - 普通表单按字段标签匹配「订单组长初审」「组长初审」及带「意见」或「内容」的变体。站点自定义字段可在 OPINION_FIELDS 中配置「订单组长初审」的字段 ID。升级单使用 10798。对照读取旧版需求和新版意见，忽略排版空白。已有非空意见但表单未返回字段时，保留原记录并报告异常。明确返回空值时识别为变更。
 - schema 2 的「指南」增加「初审变更」「变更前初审」「注释变更」「变更前注释」「重新编写」等可选字段。Store 在文件锁内比较最新记录，处理提醒时校验 revision。转入编写只改变列表分类和工作状态，原评审号仍决定 OA 表单和需求类型。旧客户端保存记录可能丢弃新字段，请全组同步更新。
-- Windows 可对 HTTP 或 HTTPS 站点启用自动登录，凭据按协议、主机、端口和账户隔离。更改站点、退出登录或登录失败后关闭自动登录。HTTP 仅用于受信内网。表格下载仍使用 HTTPS。
+- Windows 可对 HTTP 或 HTTPS 站点启用自动登录，凭据按协议、主机、端口和账户隔离。更改站点、退出登录或登录失败后关闭自动登录。HTTP 仅用于受信内网。
 
 ## 工作区和权限
 
@@ -36,23 +36,19 @@
 - 生产问题的 Record::id 仍是工作区稳定标识，供存储、消息跳转和恢复选中行使用。Record::reviewNumber() 只从原始「评审信息」派生展示单号。不要使用可能重复的展示单号定位生产问题。Record::productionFields() 定义 18 项详情顺序，Record::productionDefaults() 定义 10 项默认列。升级时按用户角色分别迁移旧版默认列，自定义设置保留。
 - 工作区使用 SMB，需提供读写、独占锁和原子替换。客户端无法替代服务器访问控制。系统文件管理器、原始 Excel 和手动导出的明文文件由文件服务器独立管理。
 
-## Windows 默认目录与表格下载
+## Windows 默认目录与本地 XLSX
 
 - 无已保存目录时，Windows 从 Endpoints::defaultWorkspace 取得共享路径。示例模式使用临时目录。已有工作区优先，设置页可填入默认路径并由用户确认。共享目录不可用时保留原路径，避免团队误写入本机库。
-- 读取表格链接的顺序为本次会话、Windows 凭据、环境变量、程序目录中的可选文件 AIOA-exports.private.json。该文件为 UTF-8 JSON，键 orders 与 production 分别对应建单明细和生产问题。为兼容旧版保留读取功能，也可以由管理员手选旧配置文件。统一运行包不含该文件。请勿在源码、发行包、测试数据或共享目录中放入真实链接。
-- src/sheetdownload.cpp 统一下载与测试，规范粘贴的转义符，校验 HTTPS、文件名及群晖共享路径，区分 TLS、HTTP、接口 JSON、网页和 XLSX。仅展示固定提示和数字错误码。测试直连按指定表格解析，不调用入库流程。
-- 传输空闲超时 45 秒，上限 32 MB。保留证书校验，禁用自动 Cookie，限制同源重定向。请勿记录包含授权参数的地址或原始响应。
-
-- 证书域名仅用于固定的群晖 HTTPS 地址和端口。软件通过 QNetworkRequest::setPeerVerifyName 指定待验证的服务身份，保留原连接地址、系统信任链及有效期校验。域名留空时沿用 URL 主机。浏览器模式使用 QDesktopServices 打开已验证格式的链接，导入前由管理员选择文件，传入指定的 Sheet 类型。
+- 通过「加载建单明细」或「加载生产问题」选择文件，分别使用 `Sheet::Orders` 或 `Sheet::Production`。通用的「导入评审」入口使用 `Sheet::Auto`，仍支持 XLSX、JSON 和 JSONL。界面入口共用 `Window::importFile`，选择文件前后复核管理员会话，取消时直接返回。
+- 工作线程通过 `Store::importFile` 以只读方式打开本地文件。拒绝临时锁定文件和超过 32 MB 的工作簿。按工作表名和第二行列标题匹配，文件名无需固定。先完成结构校验和解析，再通过 `Store::importRows` 合并，重复导入不会覆盖人工分工。
 - BackgroundRead 将工作区扫描和消息读取从持久化操作中分离。读取任务按值持有路径和共享对象，不捕获窗口。取消时断开结果与当前状态的关联，旧请求返回时丢弃结果。关闭不等待阻塞的网络读取，切换时不复用仍被读取的缓存。写操作继续使用原队列，成功后执行待处理的关闭请求。
 
-- Workbook::contentProblem 统一检查下载和本机导入的文件结构，仅显示固定文案、大小和数字错误码。ZIP 内容经过已有的解压预算和 CRC 校验。Workbook::fromCells 读取 Excel/WPS 粘贴的制表符分隔文本，识别带引号的换行和双引号，校验列数、表头和行数，与文件导入共享数据转换及 Store::importRows。仅在用户确认后写入。
-- SheetDownload::inspectCertificate 仅与固定的 NAS 端点进行 TLS 握手，在验证成功或失败时读取对应的证书信息。超时为 8 秒。不会发送 HTTP 请求、导出参数或令牌，不自动填入未经核实的域名，不更改证书信任状态。
+- `Workbook::contentProblem` 检查本地文件格式，错误提示不回显文件内容。解析器只读取工作簿、关系、共享字符串和目标工作表，限制解压大小、行数并校验 CRC，不执行宏或公式。Excel/WPS 粘贴入口在确认后调用相同的合并逻辑。
 
 ## OA 接口与字段
 
-- 所有 OA 路径由 `src/endpoints.cpp` 提供默认值，覆盖值在用户本机设置 `routes/` 下。只允许相对当前站点的路径。导出链接独立管理，Windows 使用系统凭据管理器，其他平台只保留至退出。也可以在本机通过 `AIOA_ORDERS_URL`、`AIOA_PRODUCTION_URL` 临时提供。不要将含令牌的地址写入启动脚本、示例或提交记录。
-- `src/integrations.cpp` 管理接口设置、人员、工作表下载和附件预览。表格使用独立网络客户端和同源重定向，禁用 Cookie。工作表解析由 `src/workbook.cpp` 在工作线程中完成。只读取 XLSX 的工作簿、关系、共享字符串及目标工作表，不执行宏或公式。限制压缩大小、解压预算和行数，并校验 CRC。
+- 所有 OA 路径由 `src/endpoints.cpp` 提供默认值，覆盖值在用户本机设置 `routes/` 下。只允许相对当前站点的路径。
+- `src/integrations.cpp` 管理 OA 接口设置、人员和附件预览。工作簿导入不需要 OA 会话或网络请求，也不使用旧版本的表格链接配置。
 - 登录成功后 GET 个人信息，取 loginid、userid。产品部导入使用部门 560 和 default_3 查询 sessionkey，再用 dataKey、current、sortParams 请求列表，从 datas 只提取 id、lastname。使用 pageSize 分页，检测重复页面。人员查询不发送通知。
 - 升级表单映射由 `config/fields.json` 的 UPGRADE_FIELDS、UPGRADE_OPINION_FIELDS 和 OPTION_LABEL_MAP 控制。浏览字段优先使用 specialobj 内的姓名和设备单号，选项优先使用 selectattr.selectitemlist。更新程序时同时替换 config 文件夹。
 
@@ -85,7 +81,7 @@ cmake --install build --prefix release
 windeployqt --release --compiler-runtime .\release\AIOA.exe
 ```
 
-确认 translations 目录已部署 qt_zh_CN.qm 或 qtbase_zh_CN.qm。config 要放在 EXE 旁，请保留平台插件 qwindows.dll、图像解码插件及 tls/qschannelbackend.dll。部署到空白测试机后检查登录页，并测试企业内网 OA 和 HTTPS 表格地址。程序资源图标由 src/view.cpp 中 brand() 绘制，tests/icon.cpp 可在开发机导出多种尺寸。Windows 用 CNG 加密与凭据管理器保存密码。Linux 构建仅为本机验证，需 Qt 6.5+ 与 OpenSSL 开发包，不会在 Linux 持久化密码。
+确认 translations 目录已部署 qt_zh_CN.qm 或 qtbase_zh_CN.qm。config 要放在 EXE 旁，请保留平台插件 qwindows.dll、图像解码插件及 tls/qschannelbackend.dll。部署到空白测试机后检查登录页，并测试企业内网 OA 和两种本地工作簿的导入。程序资源图标由 src/view.cpp 中 brand() 绘制，tests/icon.cpp 可在开发机导出多种尺寸。Windows 用 CNG 加密与凭据管理器保存密码。Linux 构建仅为本机验证，需 Qt 6.5+ 与 OpenSSL 开发包，不会在 Linux 持久化密码。
 
 ## Linux 本地验证
 

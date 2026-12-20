@@ -45,7 +45,7 @@ void settings(Window &w, QString action, bool login = false) {
         }
         bool version = false;
         for (auto label : modal->findChildren<QLabel *>())
-            version |= label->text().contains("V0.5.0.0") && label->text().contains("wzl");
+            version |= label->text().contains("V0.5.0.1") && label->text().contains("wzl");
         complete = version && findButton(modal, "打开工作目录") && findButton(modal, "接口维护") &&
                    findButton(modal, "导入产品部人员") && findButton(modal, "导出完整") &&
                    findButton(modal, "导出训练") && findButton(modal, "退出管理") &&
@@ -128,6 +128,62 @@ void testClosing(const Fields &fields) {
             "late read cannot replace the new workspace");
 }
 
+void testLocalSheets(const Fields &fields) {
+    QTemporaryDir workspace;
+    QSettings().setValue("path", workspace.path());
+    Window w(fields, workspace.path(), false);
+    w.show();
+    auto all = findButton(&w, "所有指南");
+    require(until([&] { return all->text().endsWith("0"); }), "empty local workspace ready");
+    settings(w, "返回工作台", true);
+    const auto sample = QFileInfo("tests/guides.xlsx").absoluteFilePath();
+    require(QFileInfo::exists(sample), "local workbook fixture is present");
+    auto choose = [&](QString action, QString tab, bool cancel) {
+        QTimer drive;
+        bool selected = false;
+        QObject::connect(&drive, &QTimer::timeout, &w, [&] {
+            auto modal = QApplication::activeModalWidget();
+            if (!modal || modal->windowTitle() == "管理员设置")
+                return;
+            auto picker = qobject_cast<QFileDialog *>(modal);
+            if (!picker || selected) {
+                modal->close();
+                return;
+            }
+            selected = picker->windowTitle().contains(tab) && picker->fileMode() == QFileDialog::ExistingFile &&
+                       picker->selectedNameFilter() == "Excel 工作簿 (*.xlsx)";
+            if (cancel || !selected) {
+                picker->reject();
+                return;
+            }
+            // Enter the full path in the focused Qt file selector, as a user would.
+            auto name = picker->findChild<QLineEdit *>("fileNameEdit");
+            if (name)
+                name->setText(QDir::toNativeSeparators(sample));
+            else
+                picker->selectFile(sample);
+            selected = picker->selectedFiles().size() == 1 &&
+                       QFileInfo(picker->selectedFiles().first()) == QFileInfo(sample);
+            if (selected)
+                static_cast<QDialog *>(picker)->accept();
+            else
+                picker->reject();
+        });
+        drive.start(30);
+        settings(w, action);
+        drive.stop();
+        return selected;
+    };
+    require(choose("加载生产问题", "需升级指南明细-工艺更新", true) && all->text().endsWith("0"),
+            "cancel local selection without changes");
+    require(choose("加载建单明细", "硬件", false) &&
+                until([&] { return all->text().endsWith("1") && findButton(&w, "指南编写")->isChecked(); }),
+            "local orders selected without OA login");
+    require(choose("加载生产问题", "需升级指南明细-工艺更新", false) &&
+                until([&] { return all->text().endsWith("3") && findButton(&w, "生产问题升级")->isChecked(); }),
+            "local issues selected from the matching worksheet without OA login");
+    w.close();
+}
 void testDelivery(const Fields &fields) {
     QTemporaryDir workspace;
     Record record;
@@ -230,10 +286,7 @@ void testDelivery(const Fields &fields) {
     findButton(&w, "指南编写")->click();
     QString result;
     int loginDialogs = 0;
-    bool presetWorks = false, exportDialog = false, browserControls = false;
-    QUrl opened;
-    QTextBrowser mockBrowser;
-    QObject::connect(&mockBrowser, &QTextBrowser::anchorClicked, &w, [&](const QUrl &url) { opened = url; });
+    bool presetWorks = false, oaRoutes = false, resetRoutes = false;
     bool previewed = false, readOnly = false, httpWarning = false, automaticAvailable = false;
     const auto chosenDate = QDate::currentDate().addDays(12);
     QTimer driver;
@@ -261,33 +314,16 @@ void testDelivery(const Fields &fields) {
             httpWarning = true;
             dialog->close();
         } else if (dialog->windowTitle() == "接口维护") {
-            auto orders = dialog->findChild<QLineEdit *>("ordersAddress");
-            auto production = dialog->findChild<QLineEdit *>("productionAddress");
-            auto test = dialog->findChild<QPushButton *>("ordersTest");
-            auto resultLabel = dialog->findChild<QLabel *>("downloadResult");
-            if (orders && production && test && resultLabel &&
-                dialog->findChild<QPushButton *>("productionTest")) {
-                orders->setText("https://files.example.test/a");
-                production->setText(orders->text());
-                test->click();
-                exportDialog = orders->echoMode() == QLineEdit::Password &&
-                               production->echoMode() == QLineEdit::Password &&
-                               resultLabel->text().contains("同一份");
-                auto browser = dialog->findChild<QPushButton *>("ordersBrowser");
-                auto host = dialog->findChild<QLineEdit *>("nasCertificateName");
-                auto mode = dialog->findChild<QCheckBox *>("browserMode");
-                if (host && browser && mode && dialog->findChild<QPushButton *>("productionBrowser") &&
-                    findButton(dialog, "导入旧版链接") && findButton(dialog, "查看证书")) {
-                    production->setText("https://files.example.test/b");
-                    host->setText("*.example.test");
-                    test->click();
-                    if (resultLabel->text().contains("证书域名")) {
-                        QDesktopServices::setUrlHandler("https", &mockBrowser, "anchorClicked");
-                        browser->click();
-                        QDesktopServices::unsetUrlHandler("https");
-                        browserControls = opened == QUrl(orders->text());
-                    }
-                }
+            auto root = dialog->findChild<QLineEdit *>("oaSite");
+            auto form = dialog->findChild<QLineEdit *>("route_form");
+            auto reset = findButton(dialog, "恢复默认路径");
+            oaRoutes = root && root->text() == site && inputs.size() == Endpoints::routes().size() + 1 &&
+                       !dialog->findChild<QTabWidget *>() && !findButton(dialog, "测试直连") &&
+                       !findButton(dialog, "浏览器下载") && !findButton(dialog, "查看证书");
+            if (form && reset) {
+                form->setText("/test");
+                reset->click();
+                resetRoutes = form->text() == "/api/workflow/reqform/loadForm";
             }
             dialog->close();
         } else if (dialog->windowTitle() == "产品部工程师分类") {
@@ -433,8 +469,8 @@ void testDelivery(const Fields &fields) {
     driver.stop();
     QTimer::singleShot(80, &w, [&] { driver.start(30); });
     settings(w, "接口维护");
-    require(exportDialog, "masked links and test download reject a duplicate before making a request");
-    require(browserControls, "validated certificate name and mock browser receive only the selected export");
+    require(oaRoutes, "maintenance exposes only the OA site and API routes");
+    require(resetRoutes, "restore default OA routes");
     auto open = findButton(&w, "查看附件");
     require(open && open->isEnabled(), "attachment available after reading stored record");
     open->click();
@@ -524,6 +560,7 @@ void testDelivery(const Fields &fields) {
 }
 } // namespace
 int main(int argc, char **argv) {
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     app.setOrganizationName("AIOA");
     app.setApplicationName("AIOA-UI-Tests");
@@ -591,7 +628,7 @@ int main(int argc, char **argv) {
                 "admin sees full category");
         bool version = false;
         for (auto label : w.findChildren<QLabel *>())
-            version |= label->text().contains("V0.5.0.0") || label->text().contains("wzl");
+            version |= label->text().contains("V0.5.0.1") || label->text().contains("wzl");
         require(!version && QLocale().name() == "zh_CN" && w.windowTitle().contains("AIOA · 智能自动化办公"),
                 "simplified Chinese, office title and version hidden from main view");
         for (auto title : {"售前需求", "售后工作", "优化工作"}) {
@@ -883,6 +920,7 @@ int main(int argc, char **argv) {
         require(!w.grab().isNull(), "Qt window renders");
         cleaner.stop();
         w.close();
+        testLocalSheets(f);
         testDelivery(f);
         return 0;
     } catch (const QString &e) {

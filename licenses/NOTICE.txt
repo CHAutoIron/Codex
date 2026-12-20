@@ -1,4 +1,4 @@
-AIOA V0.5.0.0 third-party components
+AIOA V0.5.0.1 third-party components
 
 The Windows build loads unmodified Qt 6.8.2 shared libraries and plugins (Qt Core, GUI, Widgets, Network, Windows platform, image formats and Schannel) from the Qt Project MinGW distribution under the LGPL v3. Qt is copyright The Qt Company Ltd. and other contributors. The libraries may be replaced by compatible versions. No restriction is imposed on modifying those libraries or reverse engineering for debugging such modifications.
 LGPL-3 and GPL-3 are included here, with upstream component metadata and attribution notices. Qt Base source for this version is available at

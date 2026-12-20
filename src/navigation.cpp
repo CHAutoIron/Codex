@@ -123,10 +123,6 @@ void Window::controls() {
     outer->addLayout(bottom);
     connect(cancel, &QPushButton::clicked, this, [this] {
         stopping = true;
-        if (downloading) {
-            downloading->setProperty("userCancelled", true);
-            downloading->abort();
-        }
         oa.cancel();
         status();
     });

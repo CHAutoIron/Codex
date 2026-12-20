@@ -20,7 +20,7 @@ class Archive {
     Archive(const QByteArray &b) : bytes(b) {
         auto end = b.lastIndexOf("PK\x05\x06");
         if (end < 0)
-            throw QString("XLSX 文件不完整，找不到压缩包的结束标记。请等待下载完成后重试。");
+            throw QString("XLSX 文件不完整，找不到压缩包的结束标记。请检查本地文件是否完整。");
         require(end >= 0 && end + 22 + number<quint16>(end + 20) == b.size());
         qsizetype p = number<quint32>(end + 16);
         int count = number<quint16>(end + 10);
@@ -117,9 +117,10 @@ QString sheetPath(Archive &zip, Sheet &source, bool &base1904) {
     }
     if (id.isEmpty()) {
         if (source == Sheet::Orders)
-            throw QString("建单明细中找不到“硬件”工作表，请确认订单链接没有指向生产问题表。");
+            throw QString("建单明细中找不到“硬件”工作表，请选择包含该工作表的本地订单明细文件。");
         if (source == Sheet::Production)
-            throw QString("生产问题表中找不到“需升级指南明细-工艺更新”工作表，请检查导出链接。");
+            throw QString(
+                "生产问题表中找不到“需升级指南明细-工艺更新”工作表，请选择包含该工作表的本地生产问题文件。");
         throw QString("找不到指定工作表，请核对“硬件”或“需升级指南明细-工艺更新”名称。");
     }
     QXmlStreamReader rel(zip.part("xl/_rels/workbook.xml.rels"));
@@ -220,7 +221,7 @@ qsizetype prefixLength(const QByteArray &data) {
 }
 } // namespace
 
-// Local imports and downloads use the same checks. Never display server HTML, tokens or raw cell contents.
+// Keep diagnostics independent of business data in the selected file.
 QString Workbook::contentProblem(const QByteArray &bytes) {
     if (bytes.size() > maxBytes)
         return "表格超过 32 MB，请分批导入。";
@@ -229,7 +230,7 @@ QString Workbook::contentProblem(const QByteArray &bytes) {
         return {};
     const auto size = QString("文件大小 %1 字节。\n").arg(bytes.size());
     if (header.trimmed().isEmpty())
-        return size + "文件为空，请等待下载完成或重新导出。";
+        return size + "文件为空，请选择有数据的本地工作簿。";
     if (header.startsWith(QByteArray::fromHex("d0cf11e0a1b11ae1")))
         return size + "检测到旧版 Excel 格式或受保护的 Office 文件。若文件受企业加密保护，请联系 IT 核实 AIOA "
                       "的受控读取权限。";
@@ -238,17 +239,10 @@ QString Workbook::contentProblem(const QByteArray &bytes) {
     if (header.startsWith('<')) {
         if (header.left(4096).toLower().contains("urn:schemas-microsoft-com:office:spreadsheet"))
             return size + "检测到 Excel XML 表格，请在 Excel/WPS 中另存为 Excel 工作簿（*.xlsx）。";
-        return size + "文件内容是网页或 XML。请确认已登录群晖，使用表格中的导出功能下载 Excel 工作簿。";
+        return size + "文件内容是网页或 XML。请选择标准 XLSX 工作簿。";
     }
-    if (header.startsWith('{') || header.startsWith('[')) {
-        auto obj = QJsonDocument::fromJson(header).object();
-        auto code = obj["error"].toObject()["code"].toVariant().toInt();
-        if (code == 106 || code == 107 || code == 119)
-            return size + QString("群晖错误 %1，登录会话可能已过期。请重新登录后导出。").arg(code);
-        if (code)
-            return size + QString("群晖导出失败（错误 %1），请检查文件权限和导出链接。").arg(code);
-        return size + "文件内容是 JSON 接口响应，请从群晖重新导出工作簿。";
-    }
+    if (header.startsWith('{') || header.startsWith('['))
+        return size + "文件内容是 JSON。请选择标准 XLSX 工作簿。";
     if (header.startsWith("%PDF-"))
         return size + "文件为 PDF，请在源表中选择导出 Excel 工作簿。";
     return size + "没有识别到标准 XLSX 文件头。请核对文件格式和访问权限。若文件受企业加密保护，请联系 IT 核实 "

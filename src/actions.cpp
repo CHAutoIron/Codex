@@ -27,7 +27,7 @@ void Window::status() {
                       : dir.startsWith("//") ? "局域网共享"
                                              : "自定义工作区");
     location->setToolTip(QDir::toNativeSeparators(dir));
-    cancel->setVisible(batch || downloading || oa.busy());
+    cancel->setVisible(batch || oa.busy());
 }
 bool Window::ready() {
     if (closing)
@@ -36,7 +36,7 @@ bool Window::ready() {
         message("正在读取工作目录，可随时关闭窗口。");
         return false;
     }
-    if (working || downloading || oa.busy() || batch) {
+    if (working || oa.busy() || batch) {
         message("正在处理其他操作，请稍候。");
         return false;
     }
@@ -254,15 +254,23 @@ void Window::fillOwners(QList<Record> rows) {
             reload(true);
         });
 }
-void Window::importFile() {
-    if (!ready() || !requireAdmin())
+void Window::importFile(Sheet source) {
+    if (!requireAdmin())
         return;
-    auto file = QFileDialog::getOpenFileName(this, "导入评审", {}, "数据文件 (*.xlsx *.json *.jsonl)");
-    if (file.isEmpty())
+    const bool workbook = source != Sheet::Auto;
+    const auto title = source == Sheet::Orders       ? "选择建单明细（硬件）"
+                       : source == Sheet::Production ? "选择生产问题（需升级指南明细-工艺更新）"
+                                                     : "导入评审";
+    const auto filter = workbook ? "Excel 工作簿 (*.xlsx)" : "数据文件 (*.xlsx *.json *.jsonl)";
+    const auto file = QFileDialog::getOpenFileName(this, title, {}, filter);
+    if (file.isEmpty() || !requireAdmin())
         return;
+    if (modules->currentIndex() != 1)
+        navigation->button(1)->click();
     auto out = std::make_shared<Report>();
-    message("正在导入文件…");
-    run([this, out, file, path = dir, user = me] { *out = store->importFile(file, path, user); },
+    message(workbook ? "正在解析本地工作簿并合并记录…" : "正在导入文件…");
+    run([this, out, file, source, path = dir,
+         user = me] { *out = store->importFile(file, path, user, source); },
         [this, out](QString e) {
             if (!e.isEmpty()) {
                 message(e);

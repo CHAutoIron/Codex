@@ -1,5 +1,4 @@
 #include "endpoints.h"
-#include "security.h"
 
 namespace Endpoints {
 const QList<Route> &routes() {
@@ -38,32 +37,6 @@ QString defaultWorkspace() {
         "//192.168.2.36/产品开发中心/电机产品线/A_9产品支持组工作记录/3 售中工作/绕线组工作目录");
 }
 
-// Compatibility with locally unpacked V0.4.2.1 settings. The unified installer ships no secrets.
-QString defaultAddress(QString key) {
-    QFile file(QCoreApplication::applicationDirPath() + "/AIOA-exports.private.json");
-    if (QFileInfo(file).isSymLink() || !file.open(QIODevice::ReadOnly) || file.size() > 32768)
-        return {};
-    const auto obj = QJsonDocument::fromJson(file.readAll()).object();
-    return obj.value(key).toString().trimmed();
-}
-static QHash<QString, QString> session;
-QString address(QString key) {
-    if (session.contains(key))
-        return session.value(key);
-    auto saved = Security::read("AIOA-XLSX", key);
-    if (!saved.isEmpty())
-        return saved;
-    auto env = qEnvironmentVariable(key == "orders" ? "AIOA_ORDERS_URL" : "AIOA_PRODUCTION_URL");
-    return env.isEmpty() ? defaultAddress(key) : env;
-}
-bool setAddress(QString key, QString url) {
-    session[key] = url;
-#ifdef Q_OS_WIN
-    return url.isEmpty() ? Security::forget("AIOA-XLSX", key) : Security::save("AIOA-XLSX", key, url);
-#else
-    return true;
-#endif
-}
 QString requestId(QString input) {
     QUrl u(input);
     if (!u.isValid() || (u.scheme() != "http" && u.scheme() != "https"))

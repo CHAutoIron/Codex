@@ -79,8 +79,7 @@ Window::Window(Fields f, QString home, bool isDemo)
     }
     connect(&timer, &QTimer::timeout, this, [this] {
         checkMailbox();
-        if (!working && !scan.busy() && !downloading && !oa.busy() && !batch &&
-            !QApplication::activeModalWidget())
+        if (!working && !scan.busy() && !oa.busy() && !batch && !QApplication::activeModalWidget())
             reload();
     });
     timer.start(12000);
@@ -107,12 +106,6 @@ void Window::closeEvent(QCloseEvent *ev) {
     closing = true;
     stopReads();
     stopping = true;
-    if (downloading) {
-        downloading->disconnect(this);
-        downloading->abort();
-        downloading->deleteLater();
-        downloading.clear();
-    }
     oa.shutdown();
     if (tray)
         tray->hide();

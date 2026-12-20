@@ -302,7 +302,7 @@ Report Store::importFile(QString path, QString dir, QString actor, Sheet source)
         return importWorkbook(readBytes(path, Workbook::maxBytes), source, dir, actor);
     }
     if (source != Sheet::Auto)
-        throw QString("请选择已下载完成的 XLSX 文件。");
+        throw QString("请选择本地 Excel 工作簿（*.xlsx）。");
     auto data = readBytes(path, 64 * 1024 * 1024);
     Report out;
     auto importOne = [&](QJsonValue value, int i) {

@@ -1,7 +1,6 @@
 #include "mockoa.h"
 #include "notification.h"
 #include "endpoints.h"
-#include "sheetdownload.h"
 #include "oa.h"
 #include "security.h"
 #include "store.h"
@@ -33,65 +32,37 @@ QByteArray bytes(QString fn) {
     return f.readAll();
 }
 const QString mark = "MG-20260102-018";
-void sheetDownloads() {
-    using namespace SheetDownload;
+void localWorkbooks(const Fields &fields) {
     check(Endpoints::defaultWorkspace() ==
               "//192.168.2.36/产品开发中心/电机产品线/A_9产品支持组工作记录/3 售中工作/绕线组工作目录",
           "default network workspace retains spaces and UNC prefix");
-    check(fileName(Sheet::Orders) == "01新版电机系统订单明细表1219.xlsx" &&
-              fileName(Sheet::Production) == "03电机产线生产问题跟踪2026.xlsx",
-          "distinct workbook labels");
-    auto link = [](Sheet sheet, QString id) {
-        return "https://files.example.test/" + QString::fromLatin1(QUrl::toPercentEncoding(fileName(sheet))) +
-               "?api=SYNO.Office.Export&path=%22link%3A" + id + "%22&format=%22ms%22";
-    };
-    const auto a = link(Sheet::Orders, "one"), b = link(Sheet::Production, "two");
-    check(addressProblem(Sheet::Orders, a, b).isEmpty() && addressProblem(Sheet::Production, b, a).isEmpty(),
-          "encoded Chinese file names with distinct paths accepted");
-    check(normalize("  https://files.example.test/x?a=b\\&c=d&amp;e=f  ") ==
-              "https://files.example.test/x?a=b&c=d&e=f",
-          "pasted link escaping removed");
-    check(!addressProblem(Sheet::Orders, b, {}).isEmpty() &&
-              !addressProblem(Sheet::Production, a, {}).isEmpty(),
-          "swapped export names rejected");
-    check(addressProblem(Sheet::Orders, b, b).contains("同一份") &&
-              addressProblem(Sheet::Production, link(Sheet::Production, "one") + "&x=1", a).contains("同一份"),
-          "duplicate links rejected even after renaming a file");
-    check(!addressProblem(Sheet::Orders, "https://files.example.test/x?api=SYNO.Office.Export", {}).isEmpty() &&
-              !addressProblem(Sheet::Orders, "http://files.example.test/x", {}).isEmpty() &&
-              !addressProblem(Sheet::Orders, "https://user:pass@files.example.test/x", {}).isEmpty(),
-          "incomplete or insecure export links rejected");
-    check(validCertificateName("") && validCertificateName("files.example.test") &&
-              !validCertificateName("*.example.test") && !validCertificateName("https://example.test:5001") &&
-              !validCertificateName("example.test/path") && !validCertificateName("192.168.2.36"),
-          "certificate identity is optional and only accepts a DNS name");
-    check(certificateNameFor("https://192.168.2.36:5001/file", " Files.Example.Test ") ==
-                  "files.example.test" &&
-              certificateNameFor("https://192.168.2.36:5001/file", "").isEmpty() &&
-              certificateNameFor("https://192.168.2.36:5002/file", "files.example.test").isEmpty() &&
-              certificateNameFor("https://example.test:5001/file", "files.example.test").isEmpty() &&
-              certificateNameFor("http://192.168.2.36:5001/file", "files.example.test").isEmpty(),
-          "certificate name scoped to the configured HTTPS NAS only");
-    using R = QNetworkReply;
-    check(responseProblem(0, R::SslHandshakeFailedError, {}).contains("HTTPS") &&
-              responseProblem(0, R::SslHandshakeFailedError, {}, "证书已过期") == "证书已过期" &&
-              responseProblem(0, R::OperationCanceledError, {}).contains("超时") &&
-              responseProblem(0, R::ConnectionRefusedError, {}).contains("内网"),
-          "connection, certificate and timeout diagnostics");
-    check(responseProblem(403, R::ContentAccessDenied, {}).contains("403") &&
-              responseProblem(404, R::ContentNotFoundError, {}).contains("404") &&
-              responseProblem(302, R::NoError, {}).contains("重定向") &&
-              responseProblem(503, R::ServiceUnavailableError, {}).contains("503"),
-          "status-specific HTTP diagnostics");
-    auto reason =
-        responseProblem(200, R::NoError, R"({"error":{"code":106,"detail":"sensitive"},"success":false})");
-    check(reason.contains("106") && !reason.contains("sensitive") &&
-              responseProblem(200, R::NoError, "  <html>login</html>").contains("网页") &&
-              !responseProblem(200, R::NoError, {}).isEmpty() &&
-              !responseProblem(200, R::NoError, "invalid").isEmpty(),
-          "expired sessions, login pages and non-XLSX errors without disclosing server data");
-    check(responseProblem(200, R::NoError, bytes("tests/guides.xlsx")).isEmpty(),
-          "XLSX response passes to workbook validation");
+    QTemporaryDir source, workspace;
+    Store db(fields);
+    db.unlock(workspace.path(), "1234");
+    auto original = bytes("tests/guides.xlsx");
+    const auto file = source.filePath("自定义 表名.XLSX");
+    check(QFile::copy("tests/guides.xlsx", file), "renamed local workbook with a non-ASCII path");
+    auto load = [&](Sheet sheet) { return db.importFile(file, workspace.path(), "测试", sheet); };
+    auto orders = load(Sheet::Orders);
+    check(orders.saved == 1 && db.scan(workspace.path()).items.first().id == "MG-001",
+          "explicit local order import reads only the hardware worksheet");
+    auto production = load(Sheet::Production);
+    check(production.saved == 2 && db.scan(workspace.path()).items.size() == 3,
+          "explicit local production import reads only the process worksheet");
+    check(load(Sheet::Production).saved == 0 && load(Sheet::Orders).saved == 0 &&
+              db.scan(workspace.path()).items.size() == 3 && original == bytes(file),
+          "reimport does not duplicate tasks or rewrite the selected workbook");
+    const auto missing = source.filePath("missing.xlsx");
+    rejects([&] { db.importFile(missing, workspace.path(), "测试", Sheet::Orders); },
+            "missing local workbook is rejected");
+    auto bad = source.filePath("bad.xlsx");
+    check(QFile::copy("examples/loadForm.json", bad), "invalid local workbook fixture");
+    rejects([&] { db.importFile(bad, workspace.path(), "测试", Sheet::Production); },
+            "renaming JSON to XLSX does not import JSON records");
+    check(db.scan(workspace.path()).items.size() == 3, "failed local imports leave workspace intact");
+    auto problem = Workbook::contentProblem(R"({"detail":"sensitive"})");
+    check(problem.contains("JSON") && !problem.contains("sensitive"),
+          "renamed JSON produces a local format diagnostic without file contents");
 }
 void workbookFormats(const Fields &fields) {
     const auto data = bytes("tests/guides.xlsx");
@@ -519,7 +490,7 @@ void upgrades(const Fields &fields) {
     check(db.save(workspace.path(), guide, WriteMode::SyncSheet, "测试").state() == "编写中",
           "repeat guide status preserves assignments");
     rejects([&] { db.importFile("examples/loadForm.json", workspace.path(), "测试", Sheet::Production); },
-            "browser import rejects non-XLSX files");
+            "local production import rejects non-XLSX files");
     auto issues = db.importFile("tests/guides.xlsx", workspace.path(), "测试", Sheet::Production);
     auto production = Workbook::read(data, Sheet::Production).rows.first().record;
     check(issues.saved == 2 && reviewType(production.id) == ReviewType::Production &&
@@ -717,7 +688,7 @@ int main(int argc, char **argv) {
               "original OA option dictionaries");
         auto raw = QJsonDocument::fromJson(bytes("examples/loadForm.json")).object();
         records(fields, raw);
-        sheetDownloads();
+        localWorkbooks(fields);
         workbookFormats(fields);
         productionReviews(fields);
         initialReviews(fields);
