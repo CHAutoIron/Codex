@@ -1,3 +1,4 @@
+#include "analysis.h"
 #include "mockoa.h"
 #include "notification.h"
 #include "endpoints.h"
@@ -32,6 +33,111 @@ QByteArray bytes(QString fn) {
     return f.readAll();
 }
 const QString mark = "MG-20260102-018";
+void timingAndAnalysis(const Fields &fields) {
+    QTemporaryDir dir;
+    Store db(fields);
+    db.unlock(dir.path(), "1234");
+    auto time = [](int day) {
+        return QDateTime(QDate(2026, 2, day), QTime(10, 33, 21)).toUTC().toString(Qt::ISODateWithMs);
+    };
+    Record a;
+    a.id = "8A01-001";
+    a.order = {{"技术要求", a.id}, {"订单金额", "￥1,200.25"}};
+    a.due = "2026-02-03";
+    a = db.save(dir.path(), a, WriteMode::SyncSheet, "测试");
+    check(a.field("订单金额") == "￥1,200.25" &&
+              db.scan(dir.path(), true).items.first().field("订单金额") == a.field("订单金额"),
+          "protecting an amount leaves the returned record and reload consistent");
+    check(a.fromOrders, "order source tracked independently from review type");
+    WorkPlan plan{time(1), 3.5, 4.25};
+    check(a.fillVacancies("甲", "乙", {}, plan) && !a.fillVacancies("乙", "甲", {}, {time(2), 1, 2}),
+          "batch never replaces existing plans");
+    a = db.save(dir.path(), a, WriteMode::EditGuide, "测试");
+    a.eDone = a.mDone = true;
+    a.electricFinished = time(3);
+    a.mechanicalFinished = time(4);
+    a = db.save(dir.path(), a, WriteMode::EditGuide, "测试");
+    auto read = db.scan(dir.path(), true).items.first();
+    check(read.plan.start == time(1) && read.plan.mechanicalHours == 4.25 && read.plan.electricHours == 3.5 &&
+              read.electricFinished == time(3) && read.mechanicalFinished == time(4),
+          "start, estimates and independent click times survive reload");
+    a.note = "备注";
+    a = db.save(dir.path(), a, WriteMode::EditGuide, "测试");
+    check(a.electricFinished == time(3) && a.mechanicalFinished == time(4),
+          "unrelated edits do not retime completion");
+    auto legacy = a.json();
+    legacy["schema"] = 2;
+    auto guide = legacy["指南"].toObject();
+    guide.remove("来自建单明细");
+    guide["需求类型"] = "动态";
+    legacy["指南"] = guide;
+    check(fields.parse(legacy).requirement() == "性能" && fields.parse(legacy).fromOrders,
+          "legacy manual performance and hardware provenance restored");
+    guide["需求类型"] = "绕组";
+    legacy["指南"] = guide;
+    check(fields.parse(legacy).requirement() == "绕线", "legacy winding selection retained");
+
+    Record manual;
+    manual.id = "8P01-002";
+    manual.due = a.due;
+    manual.electric = manual.mechanical = "甲";
+    manual.demand["订单金额"] = "75.50";
+    Record issue;
+    issue.id = "SCWT-123";
+    issue.demand = {{"评审信息", "示例：" + a.id}, {"订单金额", "1200.25"}};
+    issue.mechanical = "乙、丙";
+    issue.due = "2026-02-12";
+    Record historical;
+    historical.id = "MGSJ-011";
+    historical.mechanical = "甲";
+    historical.mDone = true;
+    historical.due = "2026-02-01";
+    historical.demand["订单金额"] = "待确认";
+    auto today = QDate(2026, 2, 10);
+    auto stats = WorkAnalysis::calculate({issue, manual, a, historical}, {}, today);
+    const auto team = stats.team;
+    check(team.orders.count == 1 && team.orders.cents == 120025 && team.all.count == 4 &&
+              team.all.cents == 127575 && team.all.priced == 2 && team.all.invalidAmounts == 1,
+          "team counts all guides, order subset and deduplicated amounts");
+    check(team.orders.late == 1 && team.all.evaluated == 2 && team.all.late == 2 && team.all.unknown == 1,
+          "unknown timestamps and not yet due work excluded from rates");
+    auto one = stats.people.value("甲"), two = stats.people.value("乙");
+    check(one.orders.rate().startsWith("0.0%") && two.orders.rate().startsWith("100.0%") &&
+              one.all.rate().startsWith("50.0%") && one.all.electrical == 3.5 && two.all.structural == 4.25,
+          "each engineer evaluated on their own role; due date inclusive");
+    check(one.all.count == 3 && two.all.cents == 120025 && stats.people.value("丙").all.count == 1 &&
+              stats.people.value("丙").all.rate() == "—",
+          "dual-role, multi-owner and empty denominator");
+    auto perf = WorkAnalysis::calculate({a, manual}, "性能", today);
+    check(perf.team.orders.count == 0 && perf.team.all.count == 1 && perf.team.all.cents == 7550 &&
+              WorkAnalysis::calculate({a, manual}, "绕线", today).team.all.count == 1,
+          "type filters do not turn manual guides into orders");
+    auto invalid = a;
+    invalid.plan.start = time(5);
+    rejects([&] { db.save(dir.path(), invalid, WriteMode::EditGuide, "测试"); },
+            "start after a completed role is rejected");
+    auto partial = a;
+    partial.plan = {};
+    partial.mDone = false;
+    partial.mechanicalFinished.clear();
+    check(partial.fillVacancies({}, {}, {}, {time(6), 1, 4}) && partial.plan.start.isEmpty() &&
+              !partial.plan.electricHours && partial.plan.mechanicalHours == 4,
+          "batch preserves the timeline of a partly completed guide");
+    a.eDone = false;
+    a = db.save(dir.path(), a, WriteMode::EditGuide, "测试");
+    check(a.electricFinished.isEmpty() && a.mechanicalFinished == time(4),
+          "clearing one completion preserves the other");
+    Record sync;
+    sync.id = a.id;
+    sync.order = {{"订单状态", "备料"}};
+    auto autoDone = db.save(dir.path(), sync, WriteMode::SyncSheet, "测试");
+    check(autoDone.eDone && autoDone.electricFinished.isEmpty() && autoDone.plan.electricHours == 3.5,
+          "automatic order completion never invents a click");
+    sync.order["订单状态"] = "指南";
+    auto reset = db.save(dir.path(), sync, WriteMode::SyncSheet, "测试");
+    check(!reset.mDone && reset.mechanicalFinished.isEmpty(),
+          "reopened order has no stale completion timestamp");
+}
 void localWorkbooks(const Fields &fields) {
     check(Endpoints::defaultWorkspace() ==
               "//192.168.2.36/产品开发中心/电机产品线/A_9产品支持组工作记录/3 售中工作/绕线组工作目录",
@@ -112,7 +218,7 @@ void productionReviews(const Fields &fields) {
     a.id = "SCWT-MO100-001";
     a.mechanical = "示例甲";
     a.demand = {{"生产订单号", "MO100"}, {"序列号", "001"}, {"评审信息", "示例料号.ZN.001：8A01-20260101-011"}};
-    check(a.field("评审单号") == "8A01-20260101-011" && a.requirement() == "绕组" &&
+    check(a.field("评审单号") == "8A01-20260101-011" && a.requirement() == "绕线" &&
               a.field("评审信息").startsWith("示例料号") && a.category() == ReviewType::Production,
           "production display extracts the review and retains the original reference");
     check(a.json()["评审单号"] == a.id && fields.parse(a.json()).reviewNumber() == a.reviewNumber(),
@@ -122,10 +228,10 @@ void productionReviews(const Fields &fields) {
           "production notification displays the review but retains its task key");
     Record b = a;
     b.demand["评审信息"] = "型号 :  8p02-20260202-007  ";
-    check(b.reviewNumber() == "8P02-20260202-007" && b.requirement() == "动态",
+    check(b.reviewNumber() == "8P02-20260202-007" && b.requirement() == "性能",
           "ASCII colon and lower case are normalized");
     b.demand["评审信息"] = "MGSJQ-202603-0030";
-    check(b.reviewNumber() == "MGSJQ-202603-0030" && b.requirement() == "绕组", "plain upgrade reference");
+    check(b.reviewNumber() == "MGSJQ-202603-0030" && b.requirement() == "绕线", "plain upgrade reference");
     b.demand["评审信息"] = "26AN8AXX.ZN.001";
     check(b.reviewNumber().isEmpty() && b.requirement().isEmpty(), "material code is not a review");
     b.demand["评审信息"] = "型号：";
@@ -229,12 +335,12 @@ void commentsAndMail(const Fields &fields) {
     admin.unlock(dir, "1234");
     Record pd;
     pd.id = "pd-42";
-    check(pd.category() == ReviewType::New && pd.requirement() == "绕组" && batchReview(pd.id) &&
+    check(pd.category() == ReviewType::New && pd.requirement() == "绕线" && batchReview(pd.id) &&
               batchReview("8A1") && batchReview("8p2") && !batchReview("MG-12") && !batchReview("MGSJ-123") &&
               !batchReview("SCWT-8A"),
           "PD defaults to winding and only 8A, 8P and PD are refreshed");
-    pd.kind = "动态";
-    check(pd.requirement() == "动态", "manual type overrides PD default");
+    pd.kind = "性能";
+    check(pd.requirement() == "性能", "manual type overrides PD default");
     auto obj = QJsonDocument::fromJson(R"({"tableInfo":{"main":{"fieldinfomap":{
     "111":{"fieldlabel":"已与研发确认信息内容"},"112":{"fieldlabel":"行业特殊需求"},
     "113":{"fieldlabel":"二次修改注释："},"114":{"fieldlabel":"订单组长初审"}}}},
@@ -269,7 +375,7 @@ void commentsAndMail(const Fields &fields) {
     Letter note;
     note.title = "任务安排";
     note.body = "检查参数";
-    note.recipients = {"甲", "乙"};
+    note.recipients = QStringList{"甲", "乙"};
     Engineers staff;
     staff.entries["101"] = QJsonObject{{"name", "甲"}, {"owner", "甲"}, {"role", "电气"}};
     admin.saveEngineers(dir, {}, staff);
@@ -512,7 +618,7 @@ void accessTests(const Fields &fields) {
     Record old;
     old.id = "MG-001";
     old.note = "original";
-    old.kind = "动态";
+    old.kind = "性能";
     admin.save(dir, old, WriteMode::New, "A");
     const auto file = dir + "/" + Store::filename(old.id);
     auto legacy = QJsonDocument::fromJson(bytes(file)).object();
@@ -523,10 +629,10 @@ void accessTests(const Fields &fields) {
     fixture.write(QJsonDocument(legacy).toJson());
     fixture.close();
     auto updates = admin.importWorkbook(data, Sheet::Orders, dir, "A");
-    check(QJsonDocument::fromJson(bytes(file)).object().value("schema") == 2,
+    check(QJsonDocument::fromJson(bytes(file)).object().value("schema") == 3,
           "upgrade legacy workspace files on sync");
     auto record = admin.scan(dir, true).items.first();
-    check(updates.saved == 0 && updates.updated == 1 && record.requirement() == "动态" &&
+    check(updates.saved == 0 && updates.updated == 1 && record.requirement() == "性能" &&
               record.due == "2024-01-01" && record.field("订单金额") == "761254" &&
               record.field("订单数量") == "12" && record.field("订单状态") == "备料",
           "existing record enriched from normalized order columns");
@@ -566,7 +672,7 @@ void accessTests(const Fields &fields) {
     a.id = "8A01-A";
     b.id = "8p01-B";
     c.id = "MGSJQ-003";
-    check(a.requirement() == "绕组" && b.requirement() == "动态" && c.requirement() == "绕组",
+    check(a.requirement() == "绕线" && b.requirement() == "性能" && c.requirement() == "绕线",
           "default requirement types");
 }
 void probe(const Fields &fields, QJsonObject form, QString key) {
@@ -688,6 +794,7 @@ int main(int argc, char **argv) {
               "original OA option dictionaries");
         auto raw = QJsonDocument::fromJson(bytes("examples/loadForm.json")).object();
         records(fields, raw);
+        timingAndAnalysis(fields);
         localWorkbooks(fields);
         workbookFormats(fields);
         productionReviews(fields);

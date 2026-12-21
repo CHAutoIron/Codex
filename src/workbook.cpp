@@ -181,6 +181,7 @@ Record convert(const QMap<QString, QString> &values, Sheet source) {
             r.mDone = !r.mechanical.isEmpty();
         }
     } else {
+        r.fromOrders = true;
         r.id = normalizeId(values.value("技术要求"));
         static const QRegularExpression id(R"(^[A-Z0-9]+(?:[-._][A-Z0-9]+)+$)");
         if (!id.match(r.id).hasMatch() || r.id.startsWith("SCWT-"))
@@ -215,7 +216,7 @@ void appendRow(Workbook &out, int row, QMap<QString, QString> &values, Sheet sou
 
 qsizetype prefixLength(const QByteArray &data) {
     qsizetype n = data.startsWith("\xef\xbb\xbf") ? 3 : 0;
-    while (n < data.size() && n < 256 && QByteArrayView(" \t\r\n").contains(data.at(n)))
+    while (n < data.size() && n < 256 && QByteArrayLiteral(" \t\r\n").contains(data.at(n)))
         ++n;
     return n;
 }

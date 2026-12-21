@@ -196,9 +196,9 @@ QHBoxLayout *Window::reviewFilters() {
     tools->addWidget(columns);
     tools->addWidget(kindFilter);
     tools->addStretch();
-    kindFilter->setToolTip("切换需求类型，全部 → 绕组 → 动态 → 全部");
+    kindFilter->setToolTip("切换需求类型，全部 → 绕线 → 性能 → 全部");
     connect(kindFilter, &QPushButton::clicked, this, [this] {
-        filter.kind = filter.kind.isEmpty() ? "绕组" : filter.kind == "绕组" ? "动态" : "";
+        filter.kind = filter.kind.isEmpty() ? "绕线" : filter.kind == "绕线" ? "性能" : "";
         kindFilter->setText("类型 · " + (filter.kind.isEmpty() ? QString("全部") : filter.kind));
         updateCounts();
         filterNow();
@@ -264,7 +264,9 @@ QWidget *Window::reviewList() {
     header->setMinimumSectionSize(72);
     header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     header->setHighlightSections(false);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 1, 0)
     header->setSortIndicatorClearable(true);
+#endif
     setColumns(!demo);
     pages->addWidget(table);
     auto empty = new QWidget;
@@ -324,7 +326,7 @@ QWidget *Window::reviewDetails() {
     owners->setTextFormat(Qt::RichText);
     owners->setWordWrap(true);
     owners->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    owners->setMaximumHeight(165);
+    owners->setMaximumHeight(196);
     detail->addWidget(owners);
     for (auto b : {demand, opinions, history}) {
         b->setOpenExternalLinks(false);
@@ -481,6 +483,8 @@ void Window::showDetails() {
     if (rows.isEmpty()) {
         number->setText("指南详情");
         customer->setText("尚未选择评审");
+        owners->setMinimumHeight(0);
+        owners->setToolTip({});
         owners->setText("选择左侧记录即可查看分工。");
         demand->clear();
         opinions->clear();
@@ -512,35 +516,43 @@ void Window::showDetails() {
     customer->setToolTip(html(r.customer));
     const auto date =
         "导入于 " + localTime(r.imported) + (r.requestId.isEmpty() ? QString() : "   ·   ID " + r.requestId);
-    auto person = [](QString role, QString value, bool done) {
+    auto person = [&](QString role, QString value, bool done) {
+        auto estimate = r.field(role + "用时");
+        if (!estimate.isEmpty())
+            estimate = "<span style='font-size:12px;color:#617289'>&nbsp; 预计 " + html(estimate) + "</span>";
+        const auto status = done ? "已完成" : value.isEmpty() ? "待指派" : "编写中";
+        const auto color = done ? "#08815e" : value.isEmpty() ? "#9b5c14" : "#265bc8";
         return "<tr><td style='color:#617289'>" + role + "</td><td><b>" +
-               (value.isEmpty() ? QString("未指派") : html(value)) +
-               "</b></td><td align='right' style='color:" +
-               QString(done              ? "#08815e"
-                       : value.isEmpty() ? "#9b5c14"
-                                         : "#265bc8") +
-               "'>" +
-               (done              ? "已完成"
-                : value.isEmpty() ? "待指派"
-                                  : "编写中") +
-               "</td></tr>";
+               (value.isEmpty() ? QString("未指派") : html(value)) + "</b>" + estimate +
+               "</td><td align='right' style='color:" + color + "'>" + status + "</td></tr>";
     };
     const auto manager = r.businessManager();
     auto line =
-        QString("<table width='100%' cellspacing='0' cellpadding='4'>"
+        QString("<table width='100%' cellspacing='0' cellpadding='2'>"
                 "<tr><td width='74' style='color:#617289'>业务经理</td><td colspan='2'><b>%1</b></td></tr>")
             .arg(manager.isEmpty() ? "—" : html(manager)) +
-        person("电气", r.electric, r.eDone) + person("结构", r.mechanical, r.mDone) + "</table>";
-    if (!r.due.isEmpty())
-        line += QString("<p style='color:%1;font-size:13px;margin:6px 0'>%2%3</p>")
-                    .arg(r.overdue() ? "#b64429" : "#65768e", r.overdue() ? "已逾期   " : "截止日期   ",
-                         html(r.due));
+        person("电气", r.electric, r.eDone) + person("结构", r.mechanical, r.mDone);
+    auto timeRow = [&](QString title, QString value, QString color) {
+        if (!value.isEmpty())
+            line += "<tr><td style='font-size:13px;color:" + color + "'>" + title +
+                    "</td><td colspan='2' style='font-size:13px;color:" + color + "'>" + html(value) +
+                    "</td></tr>";
+    };
+    timeRow("开始时间", r.field("开始时间"), "#617289");
+    timeRow(r.overdue() ? "已逾期" : "截止日期", r.due, r.overdue() ? "#b64429" : "#617289");
+    timeRow("结构完成", r.field("结构完成时间"), "#08815e");
+    timeRow("电气完成", r.field("电气完成时间"), "#08815e");
+    line += "</table>";
     owners->setText(line);
+    owners->setMinimumHeight(qMin(196, owners->heightForWidth(qMax(314, owners->width()))));
+    owners->setToolTip(line);
     auto fields = r.demand;
     QString productionHtml;
     if (r.category() == ReviewType::Production) {
-        for (const auto &title : Record::productionFields())
-            productionHtml += detailRow(title, fields.take(title));
+        for (const auto &title : Record::productionFields()) {
+            productionHtml += detailRow(title, fields.value(title));
+            fields.remove(title);
+        }
     }
     demand->setHtml(
         "<p style='font-size:12px;color:#65768e'>" + html(date) + "</p>" +
@@ -557,8 +569,10 @@ void Window::showDetails() {
         compareField("二次修改注释", r.previousComment, r.revisionComment());
     auto rest = r.opinions;
     for (auto name : {"已与研发确认信息内容", "行业特殊需求", "二次修改注释", "电气负责人意见"})
-        if (rest.contains(name))
-            reviewHtml += detailHtml({{name, rest.take(name)}}, {});
+        if (rest.contains(name)) {
+            reviewHtml += detailHtml({{name, rest.value(name)}}, {});
+            rest.remove(name);
+        }
     if (!rest.isEmpty() || reviewHtml.isEmpty())
         reviewHtml += detailHtml(rest, "尚无评审意见。");
     opinions->setHtml(reviewHtml);
@@ -582,7 +596,9 @@ void Window::updateRows(QList<Record> items, QString focus) {
     workspaceRows = items;
     if (!admin) {
         const auto owner = currentOwner();
-        items.removeIf([&](const Record &r) { return !r.assignedTo(owner); });
+        items.erase(
+            std::remove_if(items.begin(), items.end(), [&](const Record &r) { return !r.assignedTo(owner); }),
+            items.end());
         if (group->checkedId() == 1 || group->checkedId() == 4)
             group->button(0)->setChecked(true);
     }
@@ -637,7 +653,9 @@ void Window::updateRows(QList<Record> items, QString focus) {
                     col = Record::columns().at(i);
         cols = saved.value(0) == "评审单号" ? saved : defaultColumns();
         if (!admin)
-            cols.removeIf([](const QString &field) { return Access::financial(field); });
+            cols.erase(std::remove_if(cols.begin(), cols.end(),
+                                      [](const QString &field) { return Access::financial(field); }),
+                       cols.end());
     }
     QSignalBlocker blocked(table->selectionModel());
     model.replace(std::move(items), cols);

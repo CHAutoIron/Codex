@@ -45,13 +45,13 @@ void settings(Window &w, QString action, bool login = false) {
         }
         bool version = false;
         for (auto label : modal->findChildren<QLabel *>())
-            version |= label->text().contains("V0.5.0.1") && label->text().contains("wzl");
+            version |= label->text().contains("V0.5.1.0") && label->text().contains("wzl");
         complete = version && findButton(modal, "打开工作目录") && findButton(modal, "接口维护") &&
                    findButton(modal, "导入产品部人员") && findButton(modal, "导出完整") &&
                    findButton(modal, "导出训练") && findButton(modal, "退出管理") &&
                    findButton(modal, "修改密码") && findButton(modal, "加载生产问题") &&
-                   findButton(modal, "加载建单明细") && findButton(modal, "更新评审") &&
-                   findButton(modal, "导入评审");
+                   findButton(modal, "加载建单明细") && findButton(modal, "负责人工作分析") &&
+                   findButton(modal, "更新评审") && findButton(modal, "导入评审");
         auto b = findButton(modal, action);
         if (b && b->isEnabled()) {
             opened = true;
@@ -182,6 +182,31 @@ void testLocalSheets(const Fields &fields) {
     require(choose("加载生产问题", "需升级指南明细-工艺更新", false) &&
                 until([&] { return all->text().endsWith("3") && findButton(&w, "生产问题升级")->isChecked(); }),
             "local issues selected from the matching worksheet without OA login");
+    bool metricCheck = false;
+    QTimer inspect;
+    QObject::connect(&inspect, &QTimer::timeout, &w, [&] {
+        auto dlg = QApplication::activeModalWidget();
+        if (!dlg || dlg->windowTitle() == "管理员设置")
+            return;
+        auto person = dlg->findChild<QComboBox *>("analysisOwner");
+        auto type = dlg->findChild<QComboBox *>("analysisKind");
+        auto table = dlg->findChild<QTableWidget *>("analysisTable");
+        auto amount = dlg->findChild<QLabel *>("orderAmount");
+        if (person && type && table && amount) {
+            metricCheck = amount->text().remove(',') == "761254.00" && table->rowCount() == 4;
+            person->setCurrentText("B");
+            metricCheck &= table->rowCount() == 1 && table->item(0, 2)->text() == "2" && amount->text() == "—";
+            type->setCurrentText("性能");
+            metricCheck &= table->item(0, 2)->text() == "0";
+            type->setCurrentText("绕线");
+            metricCheck &= table->item(0, 2)->text() == "2";
+        }
+        dlg->close();
+    });
+    inspect.start(30);
+    settings(w, "负责人工作分析");
+    inspect.stop();
+    require(metricCheck, "admin statistics filter owner and type across all imported records");
     w.close();
 }
 void testDelivery(const Fields &fields) {
@@ -222,7 +247,7 @@ void testDelivery(const Fields &fields) {
     Letter offline;
     offline.title = "离线通知";
     offline.body = "请核对昨日分工";
-    offline.recipients = {"王测试"};
+    offline.recipients = QStringList{"王测试"};
     initial.post(workspace.path(), offline, {}, "管理员");
     QTcpServer server;
     require(server.listen(QHostAddress::LocalHost, 0), "local notification server");
@@ -349,7 +374,7 @@ void testDelivery(const Fields &fields) {
         } else {
             if (dialog->windowTitle() == "查看附件") {
                 for (auto l : dialog->findChildren<QLabel *>())
-                    previewed |= !l->pixmap().isNull();
+                    previewed |= !l->pixmap(Qt::ReturnByValue).isNull();
             }
             if (auto preset = findButton(dialog, "默认共享目录")) {
                 preset->click();
@@ -533,6 +558,9 @@ void testDelivery(const Fields &fields) {
                 box.receive(workspace.path(), "31", "乙").size() == 2 && table->model()->rowCount() == 0,
             "persisting the reminder clears the highlight");
     findButton(&w, "指南编写")->click();
+    for (int i = 0; i < table->model()->rowCount(); ++i)
+        if (table->model()->index(i, 0).data().toString() == record.id)
+            table->selectRow(i);
     require(details->toPlainText().contains("8732156"), "protected fields loaded after change resolution");
     findButton(&w, "退出 OA")->click();
     require(!findButton(&w, "编辑分工")->isEnabled(), "logout exits admin mode");
@@ -628,7 +656,7 @@ int main(int argc, char **argv) {
                 "admin sees full category");
         bool version = false;
         for (auto label : w.findChildren<QLabel *>())
-            version |= label->text().contains("V0.5.0.1") || label->text().contains("wzl");
+            version |= label->text().contains("V0.5.1.0") || label->text().contains("wzl");
         require(!version && QLocale().name() == "zh_CN" && w.windowTitle().contains("AIOA · 智能自动化办公"),
                 "simplified Chinese, office title and version hidden from main view");
         for (auto title : {"售前需求", "售后工作", "优化工作"}) {
@@ -795,6 +823,10 @@ int main(int argc, char **argv) {
             boxes[1]->setCurrentText("M");
             form->findChild<QCheckBox *>()->setChecked(true);
             form->findChild<QDateEdit *>()->setDate(QDate(2028, 6, 2));
+            form->findChild<QDateTimeEdit *>("planStart")
+                ->setDateTime(QDateTime::currentDateTime().addDays(-1));
+            form->findChild<QDoubleSpinBox *>("结构用时")->setValue(3.5);
+            form->findChild<QDoubleSpinBox *>("电气用时")->setValue(1.5);
             entered = true;
             findButton(form, "补上空缺")->click();
         });
@@ -812,7 +844,8 @@ int main(int argc, char **argv) {
         for (const auto &r : rows)
             if (r.id.startsWith("MG"))
                 ok = ok && r.electric == (r.id == "MGSJ-0002" ? "林予安" : "E") && r.mechanical == "M" &&
-                     r.due == "2028-06-02";
+                     r.due == "2028-06-02" && !r.plan.start.isEmpty() && r.plan.mechanicalHours == 3.5 &&
+                     r.plan.electricHours == 1.5;
             else
                 ok = ok && r.electric.isEmpty() && r.mechanical.isEmpty() && r.due.isEmpty();
         require(ok, "batch retains pre-assigned owners");
@@ -828,17 +861,22 @@ int main(int argc, char **argv) {
                 form->reject();
                 return;
             }
-            form->findChild<QComboBox *>("requirementType")->setCurrentText("动态");
+            form->findChild<QComboBox *>("requirementType")->setCurrentText("性能");
             boxes[1]->setCurrentText("NEW");
+            form->findChild<QCheckBox *>("结构完成")->click();
             form->findChild<QPlainTextEdit *>()->setPlainText("测试备注");
             findButton(form, "保存")->click();
         });
         edit->click();
         require(until([&] {
                     return table->model()->index(0, 4).data() == "NEW" &&
-                           table->model()->index(0, 6).data() == "动态";
+                           table->model()->index(0, 6).data() == "性能";
                 }),
                 "edit persists and reloads");
+        bool clockVisible = false;
+        for (auto text : w.findChildren<QLabel *>())
+            clockVisible |= text->text().contains("结构完成") && text->text().contains("3.5 小时");
+        require(clockVisible, "clicking complete shows role completion time with the estimate");
         require(!findButton(&w, "通知")->isEnabled(), "demo never sends OA messages");
         auto notices = GuideNotice::pending(rows.first());
         require(notices.size() == 2, "pending notices for both assignees");

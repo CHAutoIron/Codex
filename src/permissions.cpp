@@ -142,6 +142,7 @@ void Window::adminSettings() {
     });
     add(8, 0, "工程师分类", "user", [this] { classify(engineers); }, !engineers.entries.isEmpty());
     add(8, 1, "发送站内通知", "", [this] { compose(); }, !demo);
+    add(9, 0, "负责人工作分析", "user", [this] { showAnalysis(); });
     auto foot = new QHBoxLayout;
     foot->addWidget(label("AIOA  V" + qApp->applicationVersion() + "  ·  作者 wzl", "tiny"));
     foot->addStretch();

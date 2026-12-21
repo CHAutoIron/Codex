@@ -20,12 +20,12 @@ QIcon brand() {
         p.setBrush(g);
         p.drawRoundedRect(QRectF(0, 0, 48, 48), 12, 12);
         p.setPen(QPen(QColor("#9fc8ff"), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawPolyline(QPolygonF{{10, 17}, {10, 36}, {27, 36}});
+        p.drawPolyline(QPolygonF(QVector<QPointF>{{10, 17}, {10, 36}, {27, 36}}));
         p.setPen(Qt::NoPen);
         p.setBrush(Qt::white);
         p.drawRoundedRect(QRectF(15, 10, 22, 21), 4, 4);
         p.setPen(QPen(QColor("#2855cf"), 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawPolyline(QPolygonF{{21, 21}, {24, 24}, {31, 17}});
+        p.drawPolyline(QPolygonF(QVector<QPointF>{{21, 21}, {24, 24}, {31, 17}}));
         p.end();
         icon.addPixmap(img);
     }
@@ -47,7 +47,7 @@ QIcon glyph(QString key, QString color) {
         line(12, 3, 12, 15);
         line(7, 10, 12, 15);
         line(17, 10, 12, 15);
-        p.drawPolyline(QPolygonF{{4, 15}, {4, 20}, {20, 20}, {20, 15}});
+        p.drawPolyline(QPolygonF(QVector<QPointF>{{4, 15}, {4, 20}, {20, 20}, {20, 15}}));
     }
     if (key == "search") {
         p.drawEllipse(QRectF(3, 3, 13, 13));
@@ -63,7 +63,7 @@ QIcon glyph(QString key, QString color) {
         p.drawArc(QRectF(4, 14, 16, 13), 0, 180 * 16);
     }
     if (key == "edit") {
-        p.drawPolygon(QPolygonF{{4, 20}, {5, 15}, {17, 3}, {21, 7}, {9, 19}});
+        p.drawPolygon(QPolygonF(QVector<QPointF>{{4, 20}, {5, 15}, {17, 3}, {21, 7}, {9, 19}}));
         line(14, 6, 18, 10);
     }
     if (key == "refresh") {
@@ -73,7 +73,7 @@ QIcon glyph(QString key, QString color) {
     }
     if (key == "copy") {
         p.drawRoundedRect(QRectF(8, 8, 12, 13), 2, 2);
-        p.drawPolyline(QPolygonF{{4, 16}, {4, 3}, {15, 3}, {15, 5}});
+        p.drawPolyline(QPolygonF(QVector<QPointF>{{4, 16}, {4, 3}, {15, 3}, {15, 5}}));
     }
     if (key == "settings") {
         line(3, 7, 7, 7);
@@ -84,7 +84,7 @@ QIcon glyph(QString key, QString color) {
         p.drawEllipse(QRectF(12, 14.5, 5, 5));
     }
     if (key == "folder") {
-        p.drawPolygon(QPolygonF{{3, 5}, {10, 5}, {12, 8}, {21, 8}, {21, 20}, {3, 20}});
+        p.drawPolygon(QPolygonF(QVector<QPointF>{{3, 5}, {10, 5}, {12, 8}, {21, 8}, {21, 20}, {3, 20}}));
     }
     p.end();
     img.setDevicePixelRatio(2);
@@ -110,15 +110,31 @@ QLabel *label(QString text, QString name) {
 void theme(QApplication &app) {
     QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::China));
     auto translator = new QTranslator(&app);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    const auto translations = QLibraryInfo::location(QLibraryInfo::TranslationsPath);
+#else
+    const auto translations = QLibraryInfo::path(QLibraryInfo::TranslationsPath);
+#endif
     if (translator->load("qt_zh_CN", app.applicationDirPath() + "/translations") ||
         translator->load("qtbase_zh_CN", app.applicationDirPath() + "/translations") ||
-        translator->load("qtbase_zh_CN", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+        translator->load("qtbase_zh_CN", translations))
         app.installTranslator(translator);
     app.setApplicationVersion(AIOA_VERSION);
     app.setStyle("Fusion");
     QFont font;
 #ifdef Q_OS_WIN
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    // Windows 7 ships Microsoft YaHei. The UI variant is not always installed.
+    const auto families = QFontDatabase().families();
+    for (auto family : {"Microsoft YaHei", "微软雅黑", "Noto Sans CJK SC", "SimSun", "宋体"}) {
+        if (families.contains(family)) {
+            font.setFamily(family);
+            break;
+        }
+    }
+#else
     font.setFamilies({"Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"});
+#endif
 #else
     font.setFamilies({"Noto Sans CJK SC", "Source Han Sans SC"});
 #endif
@@ -148,8 +164,8 @@ void theme(QApplication &app) {
     QLabel#tiny{font-size:12px;}
     QLabel#count{color:#2454ca;background:#e5edff;border-radius:9px;padding:3px 10px;font-weight:600;}
     QLabel#warning{color:#975106;background:#fff5e4;padding:8px;border-radius:6px;}
-    QLineEdit,QComboBox,QPlainTextEdit,QDateEdit{background:white;border:1px solid #d6deea;border-radius:7px;padding:7px;selection-background-color:#2555ce;}
-    QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QDateEdit:focus{border:1px solid #447af0;}
+    QLineEdit,QComboBox,QPlainTextEdit,QDateEdit,QDateTimeEdit,QDoubleSpinBox{background:white;border:1px solid #d6deea;border-radius:7px;padding:7px;selection-background-color:#2555ce;}
+    QLineEdit:focus,QPlainTextEdit:focus,QComboBox:focus,QDateEdit:focus,QDateTimeEdit:focus,QDoubleSpinBox:focus{border:1px solid #447af0;}
     QLineEdit:disabled,QDateEdit:disabled{background:#f2f5fa;color:#7d899c;}
     QPushButton{background:white;padding:8px 13px;font-weight:500;color:#354867;border:1px solid #d5dfeb;border-radius:7px;}
     QPushButton:hover{background:#f1f6ff;color:#1d4cbb;border-color:#b1c8f5;}
@@ -324,7 +340,7 @@ void CellStyle::paint(QPainter *p, const QStyleOptionViewItem &opt, const QModel
         if (index.data(Qt::UserRole + 3).toBool()) {
             p->setPen(QPen(QColor("#159475"), 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             int x = inset.x(), y = inset.center().y();
-            p->drawPolyline(QPolygon{{x, y}, {x + 3, y + 3}, {x + 9, y - 4}});
+            p->drawPolyline(QPolygon(QVector<QPoint>{{x, y}, {x + 3, y + 3}, {x + 9, y - 4}}));
             p->setPen(QColor("#116c53"));
             inset.setLeft(x + 14);
         }

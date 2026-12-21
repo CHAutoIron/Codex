@@ -269,7 +269,7 @@ void Window::openInbox() {
     });
     // The inbox can stay open across several background polls. Keep the selected message in view.
     auto refresh = [&] {
-        if (letters.constData() == inbox.constData())
+        if (letters.isSharedWith(inbox))
             return;
         const auto prior = letters.value(list->currentRow()).id;
         letters = inbox;

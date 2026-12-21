@@ -12,7 +12,14 @@
 
 五类意见沿用原定义。8772 电气、8773 结构、8774 软件、26658 产品、8775 订单组长二审。上述字段与本工作区的专业指南编写人分开保存。117 组选项字典直接转自所附程序，包含公司内部对照名称，请依内部数据管理。
 
-## V0.5.0.1 成员范围与工程师分类
+## V0.5.1.0 计划与统计
+
+- `Record::json` 在 schema 3 的「指南」中保存开始时间、结构用时、电气用时、结构完成时间、电气完成时间及来自建单明细标记。时间使用 ISO 8601 UTC，显示和截止日比较时转本地时间。小时数为数值。备注单独保存时不会降低格式版本。旧格式根据建单信息中的技术要求列或已同步订单状态推断来源，排除生产问题。旧值「绕组」「动态」读入时分别转换为「绕线」「性能」。
+- `src/dialogs.cpp` 的单条和批量指派共用计划输入组件。手工勾选使用 clicked 记录时刻，提交成功才会保存。`Store::save` 在锁内复查修改版本，不从自动完成状态构造点击时间。
+- `src/analysis.cpp` 按需求类型、负责人和专业计算个人与团队数据，按评审号分别去重金额，单位为分。`src/summarydialog.cpp` 仅在管理员权限有效时读取当前工作区快照。口径与旧数据处理详见 README。
+- Qt 5.15.2 对共享副本使用 QJsonObject::take 可能使原记录的同一字段变为 null。拆分加密字段及显示详情时使用 value 和 remove，保护共享副本。回归测试比较保存返回值和重新读取的金额。
+
+## 成员范围与工程师分类
 
 - 「管理员登录」是管理员密码验证的唯一入口。验证成功只切换身份。再次点击「管理员设置」可执行导入、同步、人员和配置操作。
 - 界面先根据登录用户缩小工作区记录范围，再创建列表、列选择项和统计。成员未登录时列表为空。指南使用 Record::assignedTo 精确匹配电气或结构负责人，含已完成工作。售后与优化任务匹配任务负责人。客户端过滤不能代替 SMB 权限。
@@ -21,7 +28,7 @@
 - 详情与筛选都通过 `Record::businessManager()` 读取建单明细的「业务经理」列，兼容已保存该列的旧工作区。升级表单的 field10443 单独保留在需求数据中。同一评审号采用首个非空经理名。表头包含「业务经理」且该单所有对应行为空时清空旧值，旧表无此列时保留。
 - 订单状态首次同步及变化时写入完成标志。schema 2 的指南新增「已同步订单状态」与「待重新指派」，用于区分自动进度与后续分工。重复加载保持人工设置。旧客户端可能丢失新增字段。
 
-## V0.5.0.1 批量更新
+## 批量更新
 
 - 「更新评审」使用 batchReview 筛选工作区中 8A、8P、PD 开头的记录，优先使用已有流程 ID，缺少时按单号查询。返回结果必须匹配预期单号和已保存的流程 ID。批量更新不能重新创建其他成员已删除的记录。
 - 普通表单按字段标签匹配「订单组长初审」「组长初审」及带「意见」或「内容」的变体。站点自定义字段可在 OPINION_FIELDS 中配置「订单组长初审」的字段 ID。升级单使用 10798。对照读取旧版需求和新版意见，忽略排版空白。已有非空意见但表单未返回字段时，保留原记录并报告异常。明确返回空值时识别为变更。
@@ -65,7 +72,7 @@
 | 10437、10439、10438 | 相关流程、相关文档、相关附件 |
 
 - `src/attachments.cpp` 只从最新响应的 specialobj.filedatas 中按字段、文件名和 imagefileid 匹配 loadlink。附件请求仅允许当前站点的指定路径。不要持久化带授权参数的 URL。
-- `src/tasks.cpp` 管理售后与优化任务。任务文件 work-items.json 使用独立文件锁、版本校验和原子写入，评审记录可读取 schema 1，保存时升级至 schema 2。
+- `src/tasks.cpp` 管理售后与优化任务。任务文件 work-items.json 使用独立文件锁、版本校验和原子写入，评审记录可读取 schema 1、2、3，完整保存时升级至 schema 3。
 
 ## Windows 构建
 
@@ -81,7 +88,19 @@ cmake --install build --prefix release
 windeployqt --release --compiler-runtime .\release\AIOA.exe
 ```
 
-确认 translations 目录已部署 qt_zh_CN.qm 或 qtbase_zh_CN.qm。config 要放在 EXE 旁，请保留平台插件 qwindows.dll、图像解码插件及 tls/qschannelbackend.dll。部署到空白测试机后检查登录页，并测试企业内网 OA 和两种本地工作簿的导入。程序资源图标由 src/view.cpp 中 brand() 绘制，tests/icon.cpp 可在开发机导出多种尺寸。Windows 用 CNG 加密与凭据管理器保存密码。Linux 构建仅为本机验证，需 Qt 6.5+ 与 OpenSSL 开发包，不会在 Linux 持久化密码。
+Windows 7 SP1 版使用 Qt 5.15.2 Desktop、兼容 Windows 7 的 C++17 MinGW 工具链和相同架构的 zlib。在相应编译器命令行中分别构建，32 位用 `mingw81_32`，64 位用 `mingw81_64`。两个版本的构建、部署目录必须分开。下面以 32 位为例，假定编译器和 zlib 已正确配置。
+
+```powershell
+$env:QTDIR = "C:\Qt\5.15.2\mingw81_32"
+$env:Path = "$env:QTDIR\bin;$env:Path"
+cmake -S . -B build-7-x86 -G Ninja -DAIOA_WIN7=ON "-DCMAKE_PREFIX_PATH=$env:QTDIR" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build-7-x86 --parallel 4
+ctest --test-dir build-7-x86 --output-on-failure
+cmake --install build-7-x86 --prefix release-7-x86
+windeployqt --release --compiler-runtime .\release-7-x86\AIOA.exe
+```
+
+兼容构建设置 WINVER 和 _WIN32_WINNT 为 0x0601。Qt 5 包使用其自身的网络组件和 bearer 插件。确认 translations 目录已部署 qt_zh_CN.qm 或 qtbase_zh_CN.qm。config 要放在 EXE 旁，请保留平台插件 qwindows.dll、图像解码插件及 Qt 6 版的 tls/qschannelbackend.dll。部署到空白测试机后检查登录页，并测试企业内网 OA 和两种本地工作簿的导入。程序资源图标由 src/view.cpp 中 brand() 绘制，tests/icon.cpp 可在开发机导出多种尺寸。Windows 用 CNG 加密与凭据管理器保存密码。Linux 构建仅为本机验证，需 Qt 6.5+ 与 OpenSSL 开发包，不会在 Linux 持久化密码。
 
 ## Linux 本地验证
 
@@ -97,7 +116,7 @@ ctest --test-dir ../aioa-build --output-on-failure
 
 - `navigation.cpp` 负责主导航、预留页和分类计数。`window.cpp` 管理评审页面和选择状态，`view.cpp` 管理 Qt 模型、筛选、渲染及简体中文翻译。版本号来自 CMake 项目版本。
 - `review.cpp` 负责单号分类、分工、字段解析和训练数据转换。分类由规范化后的单号推导，无需迁移旧记录。新增表单结构时同步更新解析测试。
-- `store.cpp` 将规范化单号的哈希用作文件名。使用 QLockFile、QSaveFile 和 revision 控制并发编辑，记录操作人、UTC 时间及变更摘要。请全组同时更新客户端，旧版不能读取 schema 2。工作区扫描与写入互斥，按大小和修改时间缓存，F5 强制重读。列表和搜索索引驻留内存。
+- `store.cpp` 将规范化单号的哈希用作文件名。使用 QLockFile、QSaveFile 和 revision 控制并发编辑，记录操作人、UTC 时间及变更摘要。请全组同时更新客户端，V0.5.0.1 不能读取 schema 3。工作区扫描与写入互斥，按大小和修改时间缓存，F5 强制重读。列表和搜索索引驻留内存。
 - `dialogs.cpp` 负责用户输入，`actions.cpp` 协调后台读写、登录和批量导入。
 - `oa.cpp` 和 `security.cpp` 负责会话、查询和系统凭据。查询超时可重建查询键一次，会话失效可重登一次。`notification.cpp` 根据未完成分工生成通知，合并同一人的专业。
 - `tests/test.cpp` 验证数据与 OA 协议，`tests/ui.cpp` 验证离屏界面操作。两组测试共用 `tests/mockoa.h`，只在本机模拟 OA。测试公钥为合成数据，测试不证明企业站点兼容。

@@ -42,10 +42,8 @@ QString plain(QJsonValue v) {
         while (it.hasNext()) {
             auto match = it.next();
             out += s.mid(cursor, match.capturedStart() - cursor);
-            out += QTextDocumentFragment::fromHtml("x" + match.captured() + "x")
-                       .toPlainText()
-                       .sliced(1)
-                       .chopped(1);
+            out +=
+                QTextDocumentFragment::fromHtml("x" + match.captured() + "x").toPlainText().mid(1).chopped(1);
             cursor = match.capturedEnd();
         }
         s = out + s.mid(cursor);
@@ -122,9 +120,9 @@ QString Record::requirement() const {
         return kind;
     const auto mark = normalizeId(reviewNumber());
     if (mark.startsWith("8A") || mark.startsWith("PD") || mark.startsWith("MG"))
-        return "绕组";
+        return "绕线";
     if (mark.startsWith("8P"))
-        return "动态";
+        return "性能";
     return {};
 }
 QStringList Engineers::names(QString role) const {
@@ -173,7 +171,8 @@ int Record::pendingFor(const QString &person) const {
     return (ownersOf(electric).contains(person) && !eDone ? 1 : 0) |
            (ownersOf(mechanical).contains(person) && !mDone ? 2 : 0);
 }
-bool Record::fillVacancies(const QString &e, const QString &m, const QString &deadline) {
+bool Record::fillVacancies(const QString &e, const QString &m, const QString &deadline,
+                           const WorkPlan &schedule) {
     if (state() == "已完成")
         return false;
     bool updated = false;
@@ -187,6 +186,19 @@ bool Record::fillVacancies(const QString &e, const QString &m, const QString &de
     }
     if (due.isEmpty() && !deadline.isEmpty() && state() != "已完成") {
         due = deadline;
+        updated = true;
+    }
+    if (plan.start.isEmpty() && !schedule.start.isEmpty() && electricFinished.isEmpty() &&
+        mechanicalFinished.isEmpty()) {
+        plan.start = schedule.start;
+        updated = true;
+    }
+    if (!plan.electricHours && schedule.electricHours > 0 && !eDone) {
+        plan.electricHours = schedule.electricHours;
+        updated = true;
+    }
+    if (!plan.mechanicalHours && schedule.mechanicalHours > 0 && !mDone) {
+        plan.mechanicalHours = schedule.mechanicalHours;
         updated = true;
     }
     return updated;
@@ -235,7 +247,7 @@ QString Record::validate() const {
         return "缺少有效评审单号，请核对 field8752 或 field10433。";
     if (!requestId.isEmpty() && !numericId(requestId))
         return "requestid 应为纯数字。";
-    if (!kind.isEmpty() && kind != "绕组" && kind != "动态")
+    if (!kind.isEmpty() && kind != "绕线" && kind != "性能")
         return "需求类型无效。";
     for (const auto &people : {electric, mechanical}) {
         if (reviewType(id) != ReviewType::Production) {
@@ -257,13 +269,25 @@ QString Record::validate() const {
         return "截止日期无效。";
     if (!imported.isEmpty() && !QDateTime::fromString(imported, Qt::ISODate).isValid())
         return "导入时间无效。";
+    for (double hours : {plan.electricHours, plan.mechanicalHours})
+        if (!qIsFinite(hours) || hours < 0 || hours > 9999)
+            return "预计用时应在 0 至 9999 小时之间。";
+    for (const auto &at : {plan.start, electricFinished, mechanicalFinished})
+        if (!at.isEmpty() && !QDateTime::fromString(at, Qt::ISODate).isValid())
+            return "开始时间或完成时间无效。";
+    if (!plan.start.isEmpty())
+        for (const auto &at : {electricFinished, mechanicalFinished})
+            if (!at.isEmpty() &&
+                QDateTime::fromString(at, Qt::ISODate) < QDateTime::fromString(plan.start, Qt::ISODate))
+                return "完成时间早于开始时间，请先调整开始时间。";
     if (note.size() > 8000 || customer.size() > 512)
         return "客户名称或备注过长。";
     return {};
 }
 QStringList Record::columns() {
-    return {"评审单号", "客户名称", "指南进度", "电气负责人", "结构负责人", "截止日期",
-            "导入日期", "流程 ID",  "最近获取", "备注",       "需求类型"};
+    return {"评审单号", "客户名称", "指南进度",     "电气负责人",  "结构负责人", "截止日期",
+            "导入日期", "流程 ID",  "最近获取",     "备注",        "需求类型",   "开始时间",
+            "结构用时", "电气用时", "结构完成时间", "电气完成时间"};
 }
 QString Record::field(const QString &label) const {
     switch (columns().indexOf(label)) {
@@ -289,12 +313,31 @@ QString Record::field(const QString &label) const {
         return note;
     case 10:
         return requirement();
+    case 11:
+        return localTime(plan.start);
+    case 12:
+    case 13: {
+        const auto hours = label == "结构用时" ? plan.mechanicalHours : plan.electricHours;
+        return hours > 0 ? QString::number(hours, 'g', 8) + " 小时" : QString();
+    }
+    case 14:
+    case 15:
+        return QDateTime::fromString(label == "结构完成时间" ? mechanicalFinished : electricFinished,
+                                     Qt::ISODate)
+            .toLocalTime()
+            .toString("yyyy-MM-dd HH:mm:ss");
     default:
         return joinValue(order.contains(label) ? order.value(label) : demand.value(label));
     }
 }
 QJsonObject Record::json() const {
     QJsonObject owners{{"需求类型", kind},
+                       {"来自建单明细", fromOrders},
+                       {"开始时间", plan.start},
+                       {"结构用时", plan.mechanicalHours},
+                       {"电气用时", plan.electricHours},
+                       {"结构完成时间", mechanicalFinished},
+                       {"电气完成时间", electricFinished},
                        {"初审变更", initialChanged},
                        {"变更前初审", previousInitial},
                        {"注释变更", commentChanged},
@@ -315,7 +358,7 @@ QJsonObject Record::json() const {
     for (const auto &a : attachments)
         files.append(
             QJsonObject{{"name", a.name}, {"size", a.size}, {"imageId", a.imageId}, {"field", a.field}});
-    return {{"附件", files},          {"建单信息", order},   {"schema", 2},        {"评审单号", id},
+    return {{"附件", files},          {"建单信息", order},   {"schema", 3},        {"评审单号", id},
             {"requestid", requestId}, {"客户名", customer},  {"需求信息", demand}, {"评审意见", opinions},
             {"导入时间", imported},   {"最近获取", fetched}, {"指南", owners},     {"revision", revision},
             {"变更记录", history}};
@@ -505,6 +548,10 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
         r.history = obj.value("变更记录").toArray();
         auto a = obj.value("指南").toObject();
         r.kind = a.value("需求类型").toString();
+        if (r.kind == "绕组")
+            r.kind = "绕线";
+        else if (r.kind == "动态")
+            r.kind = "性能";
         r.initialChanged = a.value("初审变更").toBool();
         r.previousInitial = a.value("变更前初审").toString();
         r.commentChanged = a.value("注释变更").toBool();
@@ -519,6 +566,16 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
         r.mechanical = a.value("结构负责人").toString().trimmed();
         r.eDone = a.value("电气已完成").toBool();
         r.mDone = a.value("结构已完成").toBool();
+        // Prior releases copied the required 技术要求 column into each imported order.
+        r.fromOrders = reviewType(r.id) != ReviewType::Production &&
+                       a.value("来自建单明细").toBool(r.order.contains("技术要求") || r.statusApplied);
+        r.plan.start = a.value("开始时间").toString();
+        r.plan.mechanicalHours = a.value("结构用时").toDouble();
+        r.plan.electricHours = a.value("电气用时").toDouble();
+        if (r.eDone)
+            r.electricFinished = a.value("电气完成时间").toString();
+        if (r.mDone)
+            r.mechanicalFinished = a.value("结构完成时间").toString();
         r.due = a.value("截止日期").toString();
         r.note = a.value("备注").toString();
     }
@@ -526,7 +583,8 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
     for (const auto &key : r.demand.keys()) {
         const auto label = extraOpinion(key);
         if (!label.isEmpty()) {
-            auto v = r.demand.take(key);
+            auto v = r.demand.value(key);
+            r.demand.remove(key);
             if (!r.opinions.contains(label))
                 r.opinions[label] = v;
         }

@@ -53,6 +53,10 @@ bool syncProgress(Record &record, QString status) {
     record.statusApplied = true;
     record.awaitingDispatch = status == "指南";
     record.eDone = record.mDone = !record.awaitingDispatch;
+    if (record.awaitingDispatch) {
+        record.electricFinished.clear();
+        record.mechanicalFinished.clear();
+    }
     return true;
 }
 QString showPerson(QString s) {
@@ -150,6 +154,9 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
                 disk.awaitingDispatch = false;
                 disk.reopened = true;
                 disk.eDone = disk.mDone = false;
+                disk.electricFinished.clear();
+                disk.mechanicalFinished.clear();
+                disk.plan = {};
                 disk.due = r.due;
                 disk.manualDue = true;
                 changes << "指南已下，转入指南编写，重置完成状态" << "新期限 " + r.due;
@@ -171,10 +178,33 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
                 changes << "电气 " + showPerson(disk.electric) + " → " + showPerson(r.electric);
             if (disk.mechanical != r.mechanical)
                 changes << "结构 " + showPerson(disk.mechanical) + " → " + showPerson(r.mechanical);
-            if (disk.eDone != r.eDone)
-                changes << (r.eDone ? "电气已完成" : "电气待完成");
-            if (disk.mDone != r.mDone)
-                changes << (r.mDone ? "结构已完成" : "结构待完成");
+            // Preserve the click time across unrelated edits. Automatic sheet states have no click.
+            auto finish = [&](const QString &role, bool wasDone, bool done, bool reassigned,
+                              const QString &clicked, QString &saved) {
+                if (!done) {
+                    if (wasDone)
+                        changes << role + "待完成";
+                    saved.clear();
+                } else if (!wasDone || reassigned || (!clicked.isEmpty() && clicked != saved)) {
+                    saved = clicked.isEmpty() || clicked == saved ? now : clicked;
+                    changes << role + "已完成 " +
+                                   QDateTime::fromString(saved, Qt::ISODate)
+                                       .toLocalTime()
+                                       .toString("yyyy-MM-dd HH:mm:ss");
+                }
+            };
+            finish("电气", disk.eDone, r.eDone, disk.electric != r.electric, r.electricFinished,
+                   disk.electricFinished);
+            finish("结构", disk.mDone, r.mDone, disk.mechanical != r.mechanical, r.mechanicalFinished,
+                   disk.mechanicalFinished);
+            if (disk.plan.start != r.plan.start)
+                changes << (r.plan.start.isEmpty() ? QString("清除开始时间")
+                                                   : "开始 " + localTime(r.plan.start));
+            for (const auto &name : {"结构用时", "电气用时"})
+                if (disk.field(name) != r.field(name))
+                    changes << QString(name) +
+                                   (r.field(name).isEmpty() ? QString("已清除") : " " + r.field(name));
+            disk.plan = r.plan;
             if (disk.due != r.due)
                 changes << (r.due.isEmpty() ? QString("清除期限") : "期限 " + r.due);
             if (disk.requirement() != r.requirement() || disk.kind != r.kind)
@@ -199,6 +229,10 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
             auto &data = production ? disk.demand : disk.order;
             const auto &incoming = production ? r.demand : r.order;
             const auto previous = data;
+            if (!production && !disk.fromOrders) {
+                disk.fromOrders = true;
+                changes << "关联建单明细";
+            }
             if (!production && syncProgress(disk, incoming.value("订单状态").toString()))
                 changes << (disk.awaitingDispatch ? "订单进入指南阶段，待指派" : "按订单状态自动完成");
             auto date = previous.value(production ? "要求完成时间" : "指南最晚下发日期").toString();
@@ -221,6 +255,10 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
                      r.electric, "电气");
                 sync(disk.mechanical, disk.mDone, disk.manualMechanical,
                      previous.value("结构责任人").toString(), r.mechanical, "结构");
+                if (!disk.mDone)
+                    disk.mechanicalFinished.clear();
+                if (!disk.eDone)
+                    disk.electricFinished.clear();
             }
             if (disk.customer.isEmpty() && !r.customer.isEmpty()) {
                 disk.customer = r.customer;
@@ -275,9 +313,16 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
         if (r.imported.isEmpty())
             r.imported = now;
         changes << "创建评审";
-        if (mode == WriteMode::SyncSheet && reviewType(r.id) != ReviewType::Production &&
-            syncProgress(r, r.order.value("订单状态").toString()))
-            changes << (r.awaitingDispatch ? "订单进入指南阶段，待指派" : "按订单状态自动完成");
+        if (mode == WriteMode::SyncSheet && reviewType(r.id) != ReviewType::Production) {
+            r.fromOrders = true;
+            if (syncProgress(r, r.order.value("订单状态").toString()))
+                changes << (r.awaitingDispatch ? "订单进入指南阶段，待指派" : "按订单状态自动完成");
+        }
+        if (!r.plan.start.isEmpty())
+            changes << "开始 " + localTime(r.plan.start);
+        for (const auto &name : {"结构用时", "电气用时", "结构完成时间", "电气完成时间"})
+            if (!r.field(name).isEmpty())
+                changes << QString(name) + " " + r.field(name);
         if (!r.electric.isEmpty())
             changes << "电气 " + r.electric;
         if (!r.mechanical.isEmpty())
@@ -285,6 +330,8 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
         if (!r.due.isEmpty())
             changes << "期限 " + r.due;
     }
+    if (auto reason = r.validate(); !reason.isEmpty())
+        throw reason;
     r.revision = QUuid::createUuid().toString(QUuid::WithoutBraces);
     r.history.append(QJsonObject{{"at", now}, {"by", actor}, {"action", changes.join(" · ")}});
     auto bytes = QJsonDocument(access.protect(r.json())).toJson(QJsonDocument::Compact);
@@ -492,7 +539,7 @@ void Store::saveNote(const QString &dir, const Record &record, const QString &te
         return;
     guide["备注"] = text;
     obj["指南"] = guide;
-    obj["schema"] = 2;
+    obj["schema"] = qMax(2, obj.value("schema").toInt());
     auto log = obj.value("变更记录").toArray();
     log.append(QJsonObject{{"at", clockNow()}, {"by", actor}, {"action", "修改备注"}});
     obj["变更记录"] = log;

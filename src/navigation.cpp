@@ -80,7 +80,7 @@ void Window::controls() {
         personFilter->setCurrentIndex(qMax(0, personFilter->findText(selectedNames.value(index))));
         showTasks();
     });
-    connect(personFilter, &QComboBox::currentIndexChanged, this, [this](int row) {
+    connect(personFilter, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int row) {
         const QString s = row > 0 ? personFilter->itemText(row) : QString();
         int index = modules->currentIndex();
         selectedNames[index] = s;
@@ -159,7 +159,7 @@ void Window::updateCounts() {
     filter.me = currentOwner();
     filter.type = ReviewType(categories->checkedId());
     QMap<ReviewType, int> counts;
-    QList<int> states(views().size(), 0);
+    QVector<int> states(views().size(), 0);
     for (const auto &record : std::as_const(model.items)) {
         if (record.hasChanges())
             ++counts[ReviewType::Changed];

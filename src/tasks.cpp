@@ -22,7 +22,7 @@ QWidget *Window::workPage(int index, const QString &title) {
             head->addWidget(b);
         }
         group->buttons().first()->setChecked(true);
-        connect(group, &QButtonGroup::buttonClicked, page, [this](QAbstractButton *b) {
+        connect(group, qOverload<QAbstractButton *>(&QButtonGroup::buttonClicked), page, [this](QAbstractButton *b) {
             improvement = b->text();
             showTasks();
         });
@@ -50,7 +50,7 @@ QWidget *Window::workPage(int index, const QString &title) {
         Letter letter;
         letter.title = task["category"].toString() + " · 任务提醒";
         letter.body = task["title"].toString();
-        letter.recipients = {task["owner"].toString()};
+        letter.recipients = QStringList{task["owner"].toString()};
         compose(letter);
     });
     list->setWordWrap(true);

@@ -87,6 +87,7 @@ class Window final : public QMainWindow {
     bool admin = false;
     QList<QPushButton *> adminControls;
     void adminSettings();
+    void showAnalysis();
     bool loginAdmin();
     bool requireAdmin();
     void lockAdmin();

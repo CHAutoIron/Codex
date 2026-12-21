@@ -131,8 +131,11 @@ QJsonObject privateFields(QJsonObject &obj) {
         auto values = obj.value(group).toObject();
         QJsonObject part;
         for (const auto &name : values.keys())
-            if (Access::financial(name))
-                part.insert(name, values.take(name));
+            if (Access::financial(name)) {
+                // Qt 5.15.2 take() can null a value in shared copies, including the caller's record.
+                part.insert(name, values.value(name));
+                values.remove(name);
+            }
         if (!part.isEmpty()) {
             hidden.insert(group, part);
             obj.insert(group, values);
@@ -217,7 +220,8 @@ QJsonObject Access::protect(QJsonObject obj) const {
 QJsonObject Access::open(QJsonObject obj) const {
     if (!active())
         privateFields(obj);
-    auto sealed = obj.take("加密金额").toString();
+    auto sealed = obj.value("加密金额").toString();
+    obj.remove("加密金额");
     if (active() && !sealed.isEmpty()) {
         auto context = "AIOA/record/" + obj.value("评审单号").toString().toUtf8();
         auto inner =

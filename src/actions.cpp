@@ -221,6 +221,9 @@ void Window::editRecord(bool create) {
             if (!e.isEmpty()) {
                 QStringList draft{"未保存草稿",    r.id,  "电气 " + r.electric, "结构 " + r.mechanical,
                                   "期限 " + r.due, r.note};
+                for (auto name : {"开始时间", "结构用时", "电气用时", "结构完成时间", "电气完成时间"})
+                    if (!r.field(name).isEmpty())
+                        draft << QString(name) + " " + r.field(name);
                 Dialogs::info(this, "保存未完成", e + " 可从详细信息复制未保存的内容。", draft);
             }
             reload(true, e.isEmpty() && create ? r.id : QString());
@@ -228,14 +231,15 @@ void Window::editRecord(bool create) {
 }
 void Window::fillOwners(QList<Record> rows) {
     QString e, m, due;
-    if (!Dialogs::assign(this, int(rows.size()), engineers, e, m, due))
+    WorkPlan plan;
+    if (!Dialogs::assign(this, int(rows.size()), engineers, e, m, due, plan))
         return;
     auto result = std::make_shared<Report>();
     message("正在依序保存分工…");
     run(
-        [this, rows, path = dir, user = me, e, m, due, result] {
+        [this, rows, path = dir, user = me, e, m, due, plan, result] {
             for (auto r : rows) {
-                if (!r.fillVacancies(e, m, due))
+                if (!r.fillVacancies(e, m, due, plan))
                     continue;
                 try {
                     store->save(path, r, WriteMode::EditGuide, user);

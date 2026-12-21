@@ -18,6 +18,11 @@ struct Engineers {
     QString owner(QString login, const QString &id) const;
 };
 
+struct WorkPlan {
+    QString start;
+    double electricHours = 0, mechanicalHours = 0;
+};
+
 struct Record {
     QString id, requestId, customer, imported, fetched;
     QJsonObject demand, opinions, order;
@@ -46,18 +51,21 @@ struct Record {
     static QStringList productionFields();
     static QStringList productionDefaults();
     bool eDone = false, mDone = false;
+    WorkPlan plan;
+    QString electricFinished, mechanicalFinished;
+    bool fromOrders = false;
     QString revision;
     QJsonArray history;
     QString state() const;
     bool overdue() const;
-    bool fillVacancies(const QString &e, const QString &m, const QString &deadline = {});
+    bool fillVacancies(const QString &e, const QString &m, const QString &deadline = {}, const WorkPlan &schedule = {});
     int pendingFor(const QString &person) const;
     bool mine(const QString &person) const;
     QString validate() const;
     QString field(const QString &label) const;
     QJsonObject json() const;
     static bool supportsSchema(QJsonValue schema) {
-        return schema.toInt() == 1 || schema.toInt() == 2;
+        return schema.toInt() == 1 || schema.toInt() == 2 || schema.toInt() == 3;
     }
     static QStringList columns();
 };
