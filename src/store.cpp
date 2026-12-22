@@ -144,7 +144,8 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
         if (mode == WriteMode::New)
             throw QString("已有同单号记录，未覆盖。需要同步时请点击更新评审。");
         auto disk = readFile(path);
-        if (mode == WriteMode::ReopenGuide || mode == WriteMode::ReminderSent) {
+        if (mode == WriteMode::ReopenGuide || mode == WriteMode::ReminderSent ||
+            mode == WriteMode::IgnoreChange) {
             if (disk.revision != r.revision || !disk.hasChanges())
                 throw QString("评审变更已处理或记录有更新，请刷新后核对。");
             if (mode == WriteMode::ReopenGuide) {
@@ -160,6 +161,8 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
                 disk.due = r.due;
                 disk.manualDue = true;
                 changes << "指南已下，转入指南编写，重置完成状态" << "新期限 " + r.due;
+            } else if (mode == WriteMode::IgnoreChange) {
+                changes << "已忽略本次变更：" + disk.changeTitle();
             } else {
                 changes << "指南未下，已发送站内升级提醒";
             }
@@ -170,9 +173,10 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
         } else if (mode == WriteMode::EditGuide) {
             if (disk.revision != r.revision)
                 throw QString("其他人已修改此单，未覆盖新版本。请重新读取后再编辑。");
-            if (disk.awaitingDispatch && (!r.electric.isEmpty() || !r.mechanical.isEmpty())) {
+            if (disk.awaitingDispatch &&
+                (r.eDone || r.mDone || !r.electric.isEmpty() || !r.mechanical.isEmpty())) {
                 disk.awaitingDispatch = false;
-                changes << "确认指南分工";
+                changes << "确认指南进度";
             }
             if (disk.electric != r.electric)
                 changes << "电气 " + showPerson(disk.electric) + " → " + showPerson(r.electric);
@@ -204,6 +208,9 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
                 if (disk.field(name) != r.field(name))
                     changes << QString(name) +
                                    (r.field(name).isEmpty() ? QString("已清除") : " " + r.field(name));
+            if (disk.plan.guideHours != r.plan.guideHours)
+                changes << (r.plan.guideHours > 0 ? "指南预计用时 " + r.field("指南预计用时")
+                                                  : QString("指南预计用时改为专业合计"));
             disk.plan = r.plan;
             if (disk.due != r.due)
                 changes << (r.due.isEmpty() ? QString("清除期限") : "期限 " + r.due);
@@ -320,7 +327,7 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
         }
         if (!r.plan.start.isEmpty())
             changes << "开始 " + localTime(r.plan.start);
-        for (const auto &name : {"结构用时", "电气用时", "结构完成时间", "电气完成时间"})
+        for (const auto &name : {"指南预计用时", "结构用时", "电气用时", "结构完成时间", "电气完成时间"})
             if (!r.field(name).isEmpty())
                 changes << QString(name) + " " + r.field(name);
         if (!r.electric.isEmpty())
@@ -487,7 +494,9 @@ void Store::saveEngineers(const QString &dir, const Engineers &previous, const E
         throw QString("名单为空或姓名重复，请核对 OA 人员。");
     for (auto it = next.entries.begin(); it != next.entries.end(); ++it) {
         const auto entry = it.value().toObject();
-        if (!numericId(it.key()) || !personError(entry["owner"].toString()).isEmpty() ||
+        const bool local = Engineers::localId(it.key()) && entry.value("manual").toBool() &&
+                           entry.value("owner") == entry.value("name");
+        if ((!numericId(it.key()) && !local) || !personError(entry["owner"].toString()).isEmpty() ||
             !QStringList{"", "结构", "电气"}.contains(entry["role"].toString()))
             throw QString("请检查人员编号、姓名及专业。");
     }

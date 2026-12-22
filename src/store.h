@@ -3,7 +3,16 @@
 #include "access.h"
 #include "mailbox.h"
 
-enum class WriteMode { New, RefreshOA, EditGuide, SyncSheet, UpdateExisting, ReopenGuide, ReminderSent };
+enum class WriteMode {
+    New,
+    RefreshOA,
+    EditGuide,
+    SyncSheet,
+    UpdateExisting,
+    ReopenGuide,
+    ReminderSent,
+    IgnoreChange
+};
 struct Snapshot {
     QList<Record> items;
     bool administrator = false;

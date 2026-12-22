@@ -1,5 +1,47 @@
+#include "update.h"
+#include "endpoints.h"
 #include "dialogs.h"
 #include "window.h"
+#ifdef Q_OS_WIN
+static bool startRelease(const QStringList &args) {
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/releases";
+    auto current = qApp->applicationVersion();
+    if (args.contains("--fetch-release")) {
+        auto dir = QSettings().value("path").toString();
+        if (dir.isEmpty())
+            dir = Endpoints::defaultWorkspace();
+        Update::fetch(dir, cache, args.last());
+        return true;
+    }
+    if (args.contains("--local-release"))
+        return false;
+    auto exe = Update::latest(cache, current, cache);
+    if (!exe.isEmpty())
+        current = QFileInfo(exe).dir().dirName().section('-', 1, 1).mid(1);
+    QProgressDialog progress("正在检查共享目录中的新版 AIOA…", "跳过本次检查", 0, 0);
+    progress.setWindowTitle("AIOA 自动升级");
+    progress.setMinimumDuration(600);
+    QProcess worker;
+    QEventLoop loop;
+    QObject::connect(&worker, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), &loop,
+                     &QEventLoop::quit);
+    QObject::connect(&worker, &QProcess::errorOccurred, &loop, &QEventLoop::quit);
+    QObject::connect(&progress, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
+    QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+    worker.start(qApp->applicationFilePath(), QStringList{"--fetch-release", current});
+    progress.setValue(0);
+    if (worker.state() != QProcess::NotRunning)
+        loop.exec();
+    if (worker.state() != QProcess::NotRunning)
+        worker.kill();
+    progress.reset();
+    auto newer = Update::latest(cache, current, cache);
+    if (!newer.isEmpty())
+        exe = newer;
+    return !exe.isEmpty() &&
+           QProcess::startDetached(exe, QStringList{"--local-release"}, QFileInfo(exe).path());
+}
+#endif
 static void seed(QString path) {
     QStringList companies{"澄川机电", "霁光精密", "南屿自动化", "松原电机", "澄川机电", "蓝杉工业",
                           "华庭智造", "海岑动力", "上禾电气",   "霁光精密", "沐辰科技", "南屿自动化",
@@ -64,6 +106,10 @@ int main(int argc, char **argv) {
     QCoreApplication::setOrganizationName("AIOA");
     QCoreApplication::setApplicationName(demo ? "ReviewDemo" : "Review");
     theme(app);
+#ifdef Q_OS_WIN
+    if (!demo && startRelease(app.arguments()))
+        return 0;
+#endif
     Fields fields;
     if (!fields.load(app.applicationDirPath() + "/config/fields.json")) {
         Dialogs::info(nullptr, "启动失败", "找不到有效的 config/fields.json，请完整解压缩应用程序文件夹。");

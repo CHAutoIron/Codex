@@ -1,16 +1,16 @@
-AIOA V0.5.1.0 third-party components
+AIOA V1.0.0.0 third-party components
 
 The Windows 10/11 x64 build loads unmodified Qt 6.8.2 shared libraries and plugins (Qt Core, GUI, Widgets, Network, Windows platform, image formats and Schannel) from the Qt Project MinGW distribution under the LGPL v3. Qt is copyright The Qt Company Ltd. and other contributors. The libraries may be replaced by compatible versions. No restriction is imposed on modifying those libraries or reverse engineering for debugging such modifications.
 LGPL-3 and GPL-3 are included here, with upstream component metadata and attribution notices. Qt Base source for this version is available at
 https://download.qt.io/archive/qt/6.8/6.8.2/submodules/qtbase-everywhere-src-6.8.2.tar.xz
 https://code.qt.io/cgit/qt/qtbase.git/tree/?h=v6.8.2
 
-The Windows 7 SP1 editions for x86 and x64 use unmodified Qt 5.15.2 shared libraries and plugins from The Qt Project MinGW distribution (Core, GUI, Widgets, Network, Windows platform, bearer, image formats and Chinese translations) under LGPL v3. The same replacement and debugging rights apply. The qtbase-6.8.2 SPDX metadata and qtbase-notices.txt refer to the modern build. Corresponding Qt 5 sources and third-party attributions are available at
+The Windows 7 SP1 edition for x64 uses unmodified Qt 5.15.2 shared libraries and plugins from The Qt Project MinGW distribution (Core, GUI, Widgets, Network, Windows platform, bearer, image formats and Chinese translations) under LGPL v3. The same replacement and debugging rights apply. The qtbase-6.8.2 SPDX metadata and qtbase-notices.txt refer to the modern build. Corresponding Qt 5 sources and third-party attributions are available at
 https://download.qt.io/archive/qt/5.15/5.15.2/submodules/qtbase-everywhere-src-5.15.2.tar.xz
 https://download.qt.io/archive/qt/5.15/5.15.2/submodules/qttranslations-everywhere-src-5.15.2.tar.xz
 https://doc.qt.io/archives/qt-5.15/licenses-used-in-qt.html
 
-The GCC 14.2 MinGW-w64 x86_64 and i686 runtime DLLs use the applicable GCC Runtime Library Exception and MinGW-w64 licenses. See gcc-runtime.txt and mingw-w64.txt. Debug symbols were stripped for packaging.
+The GCC 14.2 MinGW-w64 x86_64 runtime DLLs use the applicable GCC Runtime Library Exception and MinGW-w64 licenses. See gcc-runtime.txt and mingw-w64.txt. Debug symbols were stripped for packaging.
 https://gcc.gnu.org/releases.html
 https://www.mingw-w64.org/
 

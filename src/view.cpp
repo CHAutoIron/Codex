@@ -334,7 +334,8 @@ void CellStyle::paint(QPainter *p, const QStyleOptionViewItem &opt, const QModel
         if (name == "截止日期" && index.data(Qt::UserRole + 2).toBool())
             p->setPen(QColor("#bd3c25"));
         if (text.isEmpty()) {
-            text = name.endsWith("负责人") ? "未指派" : "—";
+            text =
+                name.endsWith("负责人") ? (index.data(Qt::UserRole + 3).toBool() ? "已完成" : "未指派") : "—";
             p->setPen(QColor("#8b99ac"));
         }
         if (index.data(Qt::UserRole + 3).toBool()) {

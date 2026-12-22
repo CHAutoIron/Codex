@@ -365,6 +365,41 @@ QWidget *Window::reviewDetails() {
     connect(compare, &QPushButton::clicked, this, [this] { tabs->setCurrentWidget(opinions); });
     options->addWidget(reopen);
     options->addWidget(remind);
+    options->addWidget(ignoreChange);
+    ignoreChange->setToolTip("仅清除选中评审的本次提醒，保留当前意见、分工和进度，不发送消息");
+    connect(ignoreChange, &QPushButton::clicked, this, [this] {
+        if (!requireAdmin())
+            return;
+        const auto rows = selected();
+        if (rows.isEmpty())
+            return;
+        if (rows.size() == 1) {
+            if (rows.first().hasChanges())
+                resolveChange(rows.first(), WriteMode::IgnoreChange);
+            return;
+        }
+        auto report = std::make_shared<Report>();
+        run(
+            [this, rows, report, path = dir, actor = me] {
+                for (const auto &r : rows) {
+                    if (!r.hasChanges())
+                        continue;
+                    try {
+                        store->save(path, r, WriteMode::IgnoreChange, actor);
+                        ++report->saved;
+                    } catch (const QString &error) {
+                        report->issues << r.id + "  " + error;
+                    }
+                }
+            },
+            [this, report](QString error) {
+                if (!error.isEmpty() || !report->issues.isEmpty())
+                    Dialogs::info(this, "部分变更未处理",
+                                  error.isEmpty() ? "记录有更新或保存失败，请重新核对。" : error,
+                                  report->issues);
+                reload(true, {}, QString("已忽略 %1 条评审的本次变更。").arg(report->saved));
+            });
+    });
     connect(reopen, &QPushButton::clicked, this, &Window::reopenGuide);
     connect(remind, &QPushButton::clicked, this, [this] { notifyOwners(true); });
     noteLayout->addWidget(changePanel);
@@ -466,7 +501,17 @@ void Window::showDetails() {
     edit->setText(n > 1 ? QString("批量指派 (%1)").arg(n) : QString("编辑分工"));
     const bool changed = n == 1 && rows.first().hasChanges();
     const bool newlyVisible = changed && changePanel->isHidden();
-    changePanel->setVisible(changed);
+    const bool multiple = admin && n > 1 && std::all_of(rows.cbegin(), rows.cend(), [](const Record &r) {
+                              return r.hasChanges();
+                          });
+    changePanel->setVisible(changed || multiple);
+    compare->setVisible(changed);
+    reopen->setVisible(changed);
+    remind->setVisible(changed);
+    ignoreChange->setVisible(admin && (changed || multiple));
+    ignoreChange->setText(multiple ? QString("一键忽略选中的 %1 条变更").arg(n) : "一键忽略本次变更");
+    if (multiple)
+        tabs->setCurrentIndex(4);
     reopen->setEnabled(changed && admin);
     remind->setEnabled(changed && admin && !demo);
     if (changed) {
@@ -538,6 +583,7 @@ void Window::showDetails() {
                     "</td><td colspan='2' style='font-size:13px;color:" + color + "'>" + html(value) +
                     "</td></tr>";
     };
+    timeRow("指南预计", r.field("指南预计用时"), "#617289");
     timeRow("开始时间", r.field("开始时间"), "#617289");
     timeRow(r.overdue() ? "已逾期" : "截止日期", r.due, r.overdue() ? "#b64429" : "#617289");
     timeRow("结构完成", r.field("结构完成时间"), "#08815e");

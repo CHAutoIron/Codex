@@ -96,7 +96,8 @@ Report calculate(const QList<Record> &records, const QString &kind, QDate today)
             const auto electrical = ownersOf(r.electric), structural = ownersOf(r.mechanical);
             auto people = electrical + structural;
             people.removeDuplicates();
-            team.add(r, key, price, !electrical.isEmpty(), !structural.isEmpty(), today);
+            team.add(r, key, price, !electrical.isEmpty() || !r.electricFinished.isEmpty(),
+                     !structural.isEmpty() || !r.mechanicalFinished.isEmpty(), today);
             for (const auto &name : std::as_const(people))
                 members[name].add(r, key, price, electrical.contains(name), structural.contains(name), today);
         }

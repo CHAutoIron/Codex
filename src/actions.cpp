@@ -221,7 +221,8 @@ void Window::editRecord(bool create) {
             if (!e.isEmpty()) {
                 QStringList draft{"未保存草稿",    r.id,  "电气 " + r.electric, "结构 " + r.mechanical,
                                   "期限 " + r.due, r.note};
-                for (auto name : {"开始时间", "结构用时", "电气用时", "结构完成时间", "电气完成时间"})
+                for (auto name :
+                     {"开始时间", "指南预计用时", "结构用时", "电气用时", "结构完成时间", "电气完成时间"})
                     if (!r.field(name).isEmpty())
                         draft << QString(name) + " " + r.field(name);
                 Dialogs::info(this, "保存未完成", e + " 可从详细信息复制未保存的内容。", draft);

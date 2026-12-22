@@ -1,3 +1,4 @@
+#include "update.h"
 #include "window.h"
 #include "dialogs.h"
 
@@ -90,7 +91,7 @@ void Window::adminSettings() {
     path->setText(path->fontMetrics().elidedText(path->text(), Qt::ElideMiddle, 390));
     layout->addWidget(path);
     auto grid = new QGridLayout;
-    grid->setSpacing(10);
+    grid->setSpacing(8);
     layout->addLayout(grid);
     std::function<void()> action;
     auto add = [&](int row, int col, QString title, QString icon, std::function<void()> fn,
@@ -127,7 +128,7 @@ void Window::adminSettings() {
     grid->addWidget(label("本地 XLSX 表格", "subtitle"), 4, 0, 1, 2);
     add(5, 0, "加载建单明细", "folder", [this] { importFile(Sheet::Orders); }, !demo);
     add(5, 1, "加载生产问题", "folder", [this] { importFile(Sheet::Production); }, !demo);
-    grid->addWidget(label("指南工作", "subtitle"), 6, 0, 1, 2);
+    grid->addWidget(label("指南工作", "subtitle"), 6, 0);
     add(
         7, 0, "更新评审", "refresh",
         [this] {
@@ -143,6 +144,8 @@ void Window::adminSettings() {
     add(8, 0, "工程师分类", "user", [this] { classify(engineers); }, !engineers.entries.isEmpty());
     add(8, 1, "发送站内通知", "", [this] { compose(); }, !demo);
     add(9, 0, "负责人工作分析", "user", [this] { showAnalysis(); });
+    add(9, 1, "自动升级设置", "settings", [this] { configureUpdates(); }, !demo);
+    add(6, 1, "手动添加成员", "plus", [this] { addMember(); }, !demo);
     auto foot = new QHBoxLayout;
     foot->addWidget(label("AIOA  V" + qApp->applicationVersion() + "  ·  作者 wzl", "tiny"));
     foot->addStretch();
@@ -153,6 +156,87 @@ void Window::adminSettings() {
     layout->addLayout(foot);
     if (dialog.exec() == QDialog::Accepted && action && requireAdmin())
         action();
+}
+void Window::configureUpdates() {
+    if (demo || !requireAdmin())
+        return;
+    const auto file = QDir(dir).filePath("aioa-updates.txt");
+    QFile input(file);
+    if (input.exists() && !input.open(QIODevice::ReadOnly)) {
+        Dialogs::info(this, "读取设置失败", "请检查工作区访问权限。");
+        return;
+    }
+    auto old = input.isOpen() ? input.read(2049) : QByteArray();
+    input.close();
+    QDialog dialog(this);
+    dialog.setWindowTitle("自动升级设置");
+    dialog.setMinimumWidth(530);
+    auto layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(22, 20, 22, 20);
+    layout->setSpacing(12);
+    layout->addWidget(label("共享发布目录", "heading"));
+    auto field = new QLineEdit(QDir::toNativeSeparators(QString::fromUtf8(old).trimmed()));
+    field->setObjectName("releaseFolder");
+    field->setPlaceholderText(R"(\\192.168.2.36\共享文件夹\AIOA发布)");
+    auto row = new QHBoxLayout;
+    auto browse = button("选择目录", "folder");
+    row->addWidget(field, 1);
+    row->addWidget(browse);
+    layout->addLayout(row);
+    auto tip = label("将原版 ZIP "
+                     "或解压后的完整版本文件夹放在此目录。组员从原快捷方式启动时自动检查，离线时使用本机版本。"
+                     "清空路径并保存可停止检查。",
+                     "muted");
+    tip->setWordWrap(true);
+    layout->addWidget(tip);
+    layout->addWidget(label("本机运行包　" + Update::channel() + "　V" + qApp->applicationVersion(), "tiny"));
+    auto actions = new QHBoxLayout;
+    auto cancel = button("取消"), save = button("保存设置", "", "primary");
+    actions->addStretch();
+    actions->addWidget(cancel);
+    actions->addWidget(save);
+    layout->addLayout(actions);
+    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(browse, &QPushButton::clicked, &dialog, [&] {
+        auto from = field->text().trimmed().replace('\\', '/');
+        auto selected = QFileDialog::getExistingDirectory(&dialog, "选择自动升级目录",
+                                                          Update::allowed(from) ? from : "//192.168.2.36/");
+        if (!selected.isEmpty())
+            field->setText(QDir::toNativeSeparators(selected));
+    });
+    QByteArray data;
+    connect(save, &QPushButton::clicked, &dialog, [&] {
+        auto path = field->text().trimmed().replace('\\', '/');
+        if (!path.isEmpty() && !Update::allowed(path)) {
+            Dialogs::info(&dialog, "目录无效", "请填写 192.168.2.36 上完整的共享文件夹路径。");
+            return;
+        }
+        data = path.toUtf8();
+        dialog.accept();
+    });
+    if (dialog.exec() != QDialog::Accepted || !requireAdmin())
+        return;
+    run(
+        [this, file, old, data, path = dir] {
+            if (!store->isAdmin(path))
+                throw QString("请重新登录管理员。");
+            QLockFile lock(file + ".lock");
+            QFile prior(file);
+            if (!lock.tryLock(1800) || QFileInfo(file).isSymLink() ||
+                (prior.exists() && (!prior.open(QIODevice::ReadOnly) || prior.read(2049) != old)) ||
+                (!prior.exists() && !old.isEmpty()))
+                throw QString("设置已更改或无法读取，请重新打开。");
+            prior.close();
+            QSaveFile output(file);
+            if (!output.open(QIODevice::WriteOnly) || output.write(data) != data.size() || !output.commit())
+                throw QString("请检查共享工作区写入权限。");
+        },
+        [this, data](QString error) {
+            if (!error.isEmpty())
+                Dialogs::info(this, "保存升级目录失败", error);
+            else
+                message(data.isEmpty() ? "已停止获取新版。" : "已保存自动升级目录，下次启动生效。");
+        });
 }
 void Window::importReview() {
     if (!requireAdmin())

@@ -45,8 +45,9 @@ void settings(Window &w, QString action, bool login = false) {
         }
         bool version = false;
         for (auto label : modal->findChildren<QLabel *>())
-            version |= label->text().contains("V0.5.1.0") && label->text().contains("wzl");
-        complete = version && findButton(modal, "打开工作目录") && findButton(modal, "接口维护") &&
+            version |= label->text().contains("V1.0.0.0") && label->text().contains("wzl");
+        complete = version && findButton(modal, "手动添加成员") && findButton(modal, "自动升级设置") &&
+                   findButton(modal, "打开工作目录") && findButton(modal, "接口维护") &&
                    findButton(modal, "导入产品部人员") && findButton(modal, "导出完整") &&
                    findButton(modal, "导出训练") && findButton(modal, "退出管理") &&
                    findButton(modal, "修改密码") && findButton(modal, "加载生产问题") &&
@@ -126,6 +127,98 @@ void testClosing(const Fields &fields) {
     release->release();
     require(until([&] { return fresh && finished->available(); }) && !stale,
             "late read cannot replace the new workspace");
+}
+
+void testGuideTools(const Fields &fields) {
+    QTemporaryDir tmp;
+    QSettings().setValue("path", tmp.path());
+    Store data(fields);
+    data.unlock(tmp.path(), "1234");
+    Record r;
+    r.id = "8A-099";
+    r.commentChanged = true;
+    r.previousComment = "旧";
+    r.opinions["二次修改注释"] = "新";
+    data.save(tmp.path(), r, WriteMode::New, "测试");
+    Window w(fields, tmp.path(), false);
+    w.show();
+    auto all = findButton(&w, "所有指南");
+    require(until([&] { return all->text().endsWith("0"); }), "new tools workspace started");
+    settings(w, "返回工作台", true);
+    QTimer driver;
+    bool checked = false;
+    QObject::connect(&driver, &QTimer::timeout, &w, [&] {
+        auto panel = QApplication::activeModalWidget();
+        if (!panel || panel->windowTitle() == "管理员设置")
+            return;
+        if (auto path = panel->findChild<QLineEdit *>("releaseFolder")) {
+            path->setText(R"(\\192.168.2.36\测试\发布)");
+            findButton(panel, "保存设置")->click();
+        } else if (auto name = panel->findChild<QLineEdit *>("memberName")) {
+            name->setText("测试成员");
+            panel->findChild<QComboBox *>("memberRole")->setCurrentIndex(1);
+            findButton(panel, "添加成员")->click();
+        } else if (auto hours = panel->findChild<QDoubleSpinBox *>("指南预计用时")) {
+            hours->setValue(4.5);
+            for (auto c : panel->findChildren<QCheckBox *>())
+                if (c->text() == "开始时间")
+                    c->setChecked(true);
+            panel->findChild<QDateTimeEdit *>("planStart")
+                ->setDateTime(QDateTime::currentDateTime().addDays(-1));
+            auto m = panel->findChild<QCheckBox *>("结构完成");
+            auto e = panel->findChild<QCheckBox *>("电气完成");
+            m->click();
+            auto stamp = m->property("finishedAt").toString();
+            findButton(panel, "完成整份指南")->click();
+            checked = m->isChecked() && e->isChecked() && !stamp.isEmpty() &&
+                      stamp == m->property("finishedAt").toString();
+            findButton(panel, "保存")->click();
+        } else
+            panel->close();
+    });
+    driver.start(35);
+    settings(w, "自动升级设置");
+    require(until([&] {
+                bool saved = false;
+                for (auto item : w.findChildren<QLabel *>())
+                    saved |= item->text().contains("已保存自动升级目录");
+                if (!saved)
+                    return false;
+                QFile file(tmp.filePath("aioa-updates.txt"));
+                return file.open(QIODevice::ReadOnly) &&
+                       QString::fromUtf8(file.readAll()) == "//192.168.2.36/测试/发布";
+            }),
+            "shared release folder saved as UNC");
+    settings(w, "手动添加成员");
+    require(until([&] { return w.findChild<QComboBox *>("personFilter")->findText("测试成员") >= 0; }) &&
+                data.scan(tmp.path(), true).engineers.names("电气") == QStringList{"测试成员"},
+            "manual member selectable without OA");
+    auto changed = findButton(&w, "评审变更");
+    changed->click();
+    auto ignore = findButton(&w, "一键忽略");
+    require(ignore && ignore->isVisible(), "ignore action for admin in changed reviews");
+    ignore->click();
+    require(until([&] { return changed->text().endsWith("0"); }) &&
+                !data.scan(tmp.path(), true).items.first().hasChanges(),
+            "single click clears changes");
+    all->click();
+    auto edit = findButton(&w, "编辑分工");
+    require(edit && edit->isEnabled(), "unassigned review can be edited");
+    edit->click();
+    driver.stop();
+    require(checked && until([&] {
+                for (auto l : w.findChildren<QLabel *>())
+                    if (l->text().contains("电气完成") && l->text().contains("结构完成") &&
+                        l->text().contains("4.50 小时"))
+                        return true;
+                return false;
+            }),
+            "unassigned guide completion shows two timestamps and manual total");
+    auto saved = data.scan(tmp.path(), true).items.first();
+    require(saved.state() == "已完成" && !saved.plan.start.isEmpty() && saved.electric.isEmpty() &&
+                saved.mechanical.isEmpty(),
+            "guide saved without placeholder owners");
+    w.close();
 }
 
 void testLocalSheets(const Fields &fields) {
@@ -656,7 +749,7 @@ int main(int argc, char **argv) {
                 "admin sees full category");
         bool version = false;
         for (auto label : w.findChildren<QLabel *>())
-            version |= label->text().contains("V0.5.1.0") || label->text().contains("wzl");
+            version |= label->text().contains("V1.0.0.0") || label->text().contains("wzl");
         require(!version && QLocale().name() == "zh_CN" && w.windowTitle().contains("AIOA · 智能自动化办公"),
                 "simplified Chinese, office title and version hidden from main view");
         for (auto title : {"售前需求", "售后工作", "优化工作"}) {
@@ -958,6 +1051,7 @@ int main(int argc, char **argv) {
         require(!w.grab().isNull(), "Qt window renders");
         cleaner.stop();
         w.close();
+        testGuideTools(f);
         testLocalSheets(f);
         testDelivery(f);
         return 0;

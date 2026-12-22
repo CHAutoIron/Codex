@@ -22,6 +22,9 @@ class Window final : public QMainWindow {
         return demo ? me : engineers.owner(me, userId);
     }
     void classify(Engineers next);
+    void addMember();
+    void saveRoster(const Engineers &prior, const Engineers &next);
+    void configureUpdates();
     void importReview();
     void resetFilters();
     QLineEdit *business = new QLineEdit;
@@ -111,6 +114,7 @@ class Window final : public QMainWindow {
     void resolveChange(Record record, WriteMode mode);
     void notifyOwners(bool reminder = false);
     QWidget *changePanel = new QWidget;
+    QPushButton *ignoreChange = button("一键忽略本次变更");
     QPushButton *compare = button("订单组长初审已变更 · 查看对比", "", "compare");
     QPushButton *reopen = button("指南已下，需要升级指南", "", "primary"),
                 *remind = button("指南未下，提醒人员升级", "", "accent");

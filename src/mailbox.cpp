@@ -48,7 +48,7 @@ void Store::post(const QString &dir, const Letter &letter, const Engineers &expe
         throw QString("人员名单已改变，请刷新后重新选择。");
     QMap<QString, QString> staff;
     for (auto it = expected.entries.begin(); it != expected.entries.end(); ++it)
-        staff[it.value().toObject()["owner"].toString()] = it.key();
+        staff[it.value().toObject()["owner"].toString()] = Engineers::localId(it.key()) ? QString() : it.key();
     QJsonArray to;
     for (const auto &person : letter.recipients) {
         const auto id = staff.value(person);
@@ -57,8 +57,8 @@ void Store::post(const QString &dir, const Letter &letter, const Engineers &expe
         if (!id.isEmpty()) {
             to.append("id:" + id);
         } else {
-            for (auto entry : expected.entries)
-                if (entry.toObject()["name"].toString() == person)
+            for (auto it = expected.entries.begin(); it != expected.entries.end(); ++it)
+                if (!Engineers::localId(it.key()) && it.value().toObject()["name"].toString() == person)
                     throw QString("收件人重名，请在分工中指定具体人员。");
             to.append("name:" + person);
         }

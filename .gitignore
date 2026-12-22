@@ -1,2 +1,4 @@
 AIOA-exports.private.json
 AIOA-*-admin-private.zip
+release-private.pem
+*.private.pem

@@ -13,14 +13,20 @@ struct Attachment {
 };
 
 struct Engineers {
-    QJsonObject entries; // OA 用户 ID → 姓名及专业
+    QJsonObject entries; // OA 编号或未绑定编号的本地标识 → 姓名及专业
+    static bool localId(const QString &id);
+    void addManual(QString name, QString role, QString id = {});
+    Engineers withDepartment(const QMap<QString, QString> &people) const;
     QStringList names(QString role = {}) const;
     QString owner(QString login, const QString &id) const;
 };
 
 struct WorkPlan {
     QString start;
-    double electricHours = 0, mechanicalHours = 0;
+    double electricHours = 0, mechanicalHours = 0, guideHours = 0;
+    double estimate() const {
+        return guideHours > 0 ? guideHours : electricHours + mechanicalHours;
+    }
 };
 
 struct Record {
@@ -58,7 +64,8 @@ struct Record {
     QJsonArray history;
     QString state() const;
     bool overdue() const;
-    bool fillVacancies(const QString &e, const QString &m, const QString &deadline = {}, const WorkPlan &schedule = {});
+    bool fillVacancies(const QString &e, const QString &m, const QString &deadline = {},
+                       const WorkPlan &schedule = {});
     int pendingFor(const QString &person) const;
     bool mine(const QString &person) const;
     QString validate() const;

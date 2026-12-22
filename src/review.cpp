@@ -125,6 +125,65 @@ QString Record::requirement() const {
         return "性能";
     return {};
 }
+bool Engineers::localId(const QString &id) {
+    return id.startsWith("local-") && !QUuid(id.mid(6)).isNull();
+}
+void Engineers::addManual(QString name, QString role, QString id) {
+    name = name.trimmed();
+    id = id.trimmed();
+    if (name.isEmpty() || !personError(name).isEmpty() || name.contains('<') || name.contains('>'))
+        throw QString("请输入一位成员的完整姓名。");
+    if (role != "结构" && role != "电气")
+        throw QString("请选择工程师专业。");
+    if (!id.isEmpty() && (!numericId(id) || id.startsWith('0')))
+        throw QString("OA 编号请填写非零开头的数字，或留空。");
+    if (entries.contains(id))
+        throw QString("此 OA 编号已在名单中。");
+    for (auto row : entries) {
+        auto entry = row.toObject();
+        if (entry.value("name") == name || entry.value("owner") == name)
+            throw QString("名单中已有此姓名，请核对人员。重名请使用 OA 导入。");
+    }
+    if (id.isEmpty())
+        id = "local-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    entries[id] = QJsonObject{{"owner", name}, {"name", name}, {"role", role}, {"manual", true}};
+}
+Engineers Engineers::withDepartment(const QMap<QString, QString> &people) const {
+    Engineers next;
+    QMap<QString, QString> roster = people;
+    QMap<QString, QString> local;
+    for (auto it = entries.begin(); it != entries.end(); ++it) {
+        auto row = it.value().toObject();
+        if (!row.value("manual").toBool())
+            continue;
+        auto name = row.value("name").toString();
+        if (localId(it.key()))
+            local.insert(name, it.key());
+        else if (!roster.contains(it.key()))
+            roster.insert(it.key(), name);
+    }
+    QHash<QString, int> counts;
+    for (const auto &name : std::as_const(roster))
+        ++counts[name];
+    for (auto it = local.cbegin(); it != local.cend(); ++it) {
+        if (counts.value(it.key()) == 0)
+            roster.insert(it.value(), it.key());
+        else if (counts.value(it.key()) > 1)
+            throw QString("手动成员“%1”在 OA 中重名，请先绑定 OA 编号。").arg(it.key());
+    }
+    for (auto it = roster.cbegin(); it != roster.cend(); ++it) {
+        const auto name = it.value();
+        auto prior = entries.value(it.key()).toObject();
+        if (local.contains(name) && prior.isEmpty())
+            prior = entries.value(local.value(name)).toObject();
+        const auto owner = counts.value(name) > 1 ? name + " (" + it.key() + ")" : name;
+        QJsonObject row{{"name", name}, {"owner", owner}, {"role", prior.value("role").toString()}};
+        if (prior.value("manual").toBool())
+            row["manual"] = true;
+        next.entries[it.key()] = row;
+    }
+    return next;
+}
 QStringList Engineers::names(QString role) const {
     QStringList result;
     for (auto entry : entries) {
@@ -142,8 +201,8 @@ QString Engineers::owner(QString login, const QString &id) const {
         return {};
     if (entries.contains(id))
         return entries.value(id).toObject().value("owner").toString();
-    for (auto entry : entries)
-        if (entry.toObject().value("name") == login)
+    for (auto it = entries.begin(); it != entries.end(); ++it)
+        if (it.value().toObject().value("name") == login && !localId(it.key()))
             return {};
     return login;
 }
@@ -151,11 +210,9 @@ bool Record::assignedTo(const QString &person) const {
     return !person.isEmpty() && (ownersOf(electric).contains(person) || ownersOf(mechanical).contains(person));
 }
 QString Record::state() const {
-    if (awaitingDispatch)
-        return "待指派";
     if (eDone && mDone)
         return "已完成";
-    if (electric.isEmpty() || mechanical.isEmpty())
+    if (awaitingDispatch || (!eDone && electric.isEmpty()) || (!mDone && mechanical.isEmpty()))
         return "待指派";
     return "编写中";
 }
@@ -176,11 +233,11 @@ bool Record::fillVacancies(const QString &e, const QString &m, const QString &de
     if (state() == "已完成")
         return false;
     bool updated = false;
-    if (electric.isEmpty() && !e.trimmed().isEmpty()) {
+    if (!eDone && electric.isEmpty() && !e.trimmed().isEmpty()) {
         electric = e.trimmed();
         updated = true;
     }
-    if (mechanical.isEmpty() && !m.trimmed().isEmpty()) {
+    if (!mDone && mechanical.isEmpty() && !m.trimmed().isEmpty()) {
         mechanical = m.trimmed();
         updated = true;
     }
@@ -191,6 +248,10 @@ bool Record::fillVacancies(const QString &e, const QString &m, const QString &de
     if (plan.start.isEmpty() && !schedule.start.isEmpty() && electricFinished.isEmpty() &&
         mechanicalFinished.isEmpty()) {
         plan.start = schedule.start;
+        updated = true;
+    }
+    if (!plan.guideHours && schedule.guideHours > 0) {
+        plan.guideHours = schedule.guideHours;
         updated = true;
     }
     if (!plan.electricHours && schedule.electricHours > 0 && !eDone) {
@@ -262,14 +323,11 @@ QString Record::validate() const {
                     return "生产责任人格式无效。";
         }
     }
-    if (((electric.isEmpty() && eDone) || (mechanical.isEmpty() && mDone)) &&
-        !(statusApplied && order["订单状态"].toString() != "指南" && !order["订单状态"].toString().isEmpty()))
-        return "未指派负责人，无法标记完成。";
     if (!due.isEmpty() && !QDate::fromString(due, Qt::ISODate).isValid())
         return "截止日期无效。";
     if (!imported.isEmpty() && !QDateTime::fromString(imported, Qt::ISODate).isValid())
         return "导入时间无效。";
-    for (double hours : {plan.electricHours, plan.mechanicalHours})
+    for (double hours : {plan.electricHours, plan.mechanicalHours, plan.guideHours})
         if (!qIsFinite(hours) || hours < 0 || hours > 9999)
             return "预计用时应在 0 至 9999 小时之间。";
     for (const auto &at : {plan.start, electricFinished, mechanicalFinished})
@@ -285,9 +343,9 @@ QString Record::validate() const {
     return {};
 }
 QStringList Record::columns() {
-    return {"评审单号", "客户名称", "指南进度",     "电气负责人",  "结构负责人", "截止日期",
-            "导入日期", "流程 ID",  "最近获取",     "备注",        "需求类型",   "开始时间",
-            "结构用时", "电气用时", "结构完成时间", "电气完成时间"};
+    return {"评审单号", "客户名称", "指南进度",     "电气负责人",   "结构负责人",   "截止日期",
+            "导入日期", "流程 ID",  "最近获取",     "备注",         "需求类型",     "开始时间",
+            "结构用时", "电气用时", "结构完成时间", "电气完成时间", "指南预计用时", "指南完成时间"};
 }
 QString Record::field(const QString &label) const {
     switch (columns().indexOf(label)) {
@@ -326,6 +384,15 @@ QString Record::field(const QString &label) const {
                                      Qt::ISODate)
             .toLocalTime()
             .toString("yyyy-MM-dd HH:mm:ss");
+    case 16:
+        return plan.estimate() > 0 ? QString::number(plan.estimate(), 'f', 2) + " 小时" : QString();
+    case 17:
+        if (!eDone || !mDone || electricFinished.isEmpty() || mechanicalFinished.isEmpty())
+            return {};
+        return qMax(QDateTime::fromString(electricFinished, Qt::ISODate),
+                    QDateTime::fromString(mechanicalFinished, Qt::ISODate))
+            .toLocalTime()
+            .toString("yyyy-MM-dd HH:mm:ss");
     default:
         return joinValue(order.contains(label) ? order.value(label) : demand.value(label));
     }
@@ -334,6 +401,7 @@ QJsonObject Record::json() const {
     QJsonObject owners{{"需求类型", kind},
                        {"来自建单明细", fromOrders},
                        {"开始时间", plan.start},
+                       {"指南预计用时", plan.guideHours},
                        {"结构用时", plan.mechanicalHours},
                        {"电气用时", plan.electricHours},
                        {"结构完成时间", mechanicalFinished},
@@ -570,6 +638,7 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
         r.fromOrders = reviewType(r.id) != ReviewType::Production &&
                        a.value("来自建单明细").toBool(r.order.contains("技术要求") || r.statusApplied);
         r.plan.start = a.value("开始时间").toString();
+        r.plan.guideHours = a.value("指南预计用时").toDouble();
         r.plan.mechanicalHours = a.value("结构用时").toDouble();
         r.plan.electricHours = a.value("电气用时").toDouble();
         if (r.eDone)

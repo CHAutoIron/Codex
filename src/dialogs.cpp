@@ -49,7 +49,8 @@ QDateEdit *deadlineField(Form &d, const QString &due = {}) {
 struct ScheduleInput {
     QCheckBox *enabled = new QCheckBox("开始时间");
     QDateTimeEdit *start = new QDateTimeEdit;
-    QDoubleSpinBox *electrical = new QDoubleSpinBox, *structural = new QDoubleSpinBox;
+    QDoubleSpinBox *electrical = new QDoubleSpinBox, *structural = new QDoubleSpinBox,
+                   *guide = new QDoubleSpinBox;
     ScheduleInput(Form &form, const WorkPlan &plan) {
         start->setObjectName("planStart");
         start->setDisplayFormat("yyyy-MM-dd HH:mm");
@@ -75,11 +76,25 @@ struct ScheduleInput {
         };
         add(structural, "结构", plan.mechanicalHours);
         add(electrical, "电气", plan.electricHours);
-        form.fields->addRow("预计用时（小时）", hours);
+        form.fields->addRow("专业预计（小时）", hours);
+        guide->setObjectName("指南预计用时");
+        guide->setDecimals(2);
+        guide->setRange(0, 9999);
+        guide->setSingleStep(0.5);
+        guide->setValue(plan.guideHours);
+        guide->setSuffix(" 小时");
+        guide->setToolTip("设为 0 使用结构与电气预计用时之和");
+        auto total = [g = guide, e = electrical, m = structural] {
+            g->setSpecialValueText(QString("自动合计 %1 小时").arg(e->value() + m->value(), 0, 'f', 2));
+        };
+        for (auto box : {electrical, structural})
+            QObject::connect(box, qOverload<double>(&QDoubleSpinBox::valueChanged), guide, total);
+        total();
+        form.fields->addRow("指南预计用时", guide);
     }
     WorkPlan value() const {
         return {enabled->isChecked() ? start->dateTime().toUTC().toString(Qt::ISODateWithMs) : QString(),
-                electrical->value(), structural->value()};
+                electrical->value(), structural->value(), guide->value()};
     }
 };
 
@@ -283,7 +298,7 @@ bool edit(QWidget *w, Record &r, const Engineers &engineers, bool fresh) {
     if (r.category() == ReviewType::Production)
         d.fields->addRow("生产订单号 / 序列号", label(r.field("生产订单号") + " / " + r.field("序列号")));
     d.fields->addRow("客户名称", customer);
-    d.hint("仅可选择产品部对应专业的人员。请在管理员设置中导入人员并指定工程师分类。");
+    d.hint("可按专业选择负责人，未指派也能完成。勾选时记录时间，保存后生效。");
     auto make = [&](QString title, QString person, bool done, QString finished) {
         auto row = new QHBoxLayout;
         auto box = new QComboBox;
@@ -300,9 +315,7 @@ bool edit(QWidget *w, Record &r, const Engineers &engineers, bool fresh) {
         c->setToolTip("勾选时记录本专业完成时间，保存后生效");
         QObject::connect(c, &QCheckBox::clicked, &d,
                          [c](bool checked) { c->setProperty("finishedAt", checked ? clockNow() : QString()); });
-        c->setEnabled(!person.isEmpty());
-        QObject::connect(box, qOverload<int>(&QComboBox::currentIndexChanged), &d, [=](int index) {
-            c->setEnabled(index > 0);
+        QObject::connect(box, qOverload<int>(&QComboBox::currentIndexChanged), &d, [=](int) {
             const bool retained = done && box->currentData().toString() == person;
             c->setChecked(retained);
             c->setProperty("finishedAt", retained ? finished : QString());
@@ -329,7 +342,20 @@ bool edit(QWidget *w, Record &r, const Engineers &engineers, bool fresh) {
     QObject::connect(id, &QLineEdit::textChanged, &d, automatic);
     if (!r.kind.isEmpty())
         kind->setCurrentText(r.kind);
-    d.fields->addRow("需求类型", kind);
+    auto options = new QHBoxLayout;
+    auto complete = button("完成整份指南", "", "accent");
+    options->addWidget(kind, 1);
+    options->addWidget(complete);
+    QObject::connect(complete, &QPushButton::clicked, &d, [=] {
+        auto stamp = clockNow();
+        for (auto box : {e.second, m.second}) {
+            if (box->isChecked())
+                continue;
+            box->setChecked(true);
+            box->setProperty("finishedAt", stamp);
+        }
+    });
+    d.fields->addRow("需求类型", options);
     auto date = deadlineField(d, r.due);
     ScheduleInput schedule(d, r.plan);
     auto enableStart = [=](int index) {
@@ -339,7 +365,7 @@ bool edit(QWidget *w, Record &r, const Engineers &engineers, bool fresh) {
     for (auto box : {e.first, m.first})
         QObject::connect(box, qOverload<int>(&QComboBox::currentIndexChanged), &d, enableStart);
     auto notes = new QPlainTextEdit(r.note);
-    notes->setMaximumHeight(72);
+    notes->setMaximumHeight(58);
     notes->setPlaceholderText("交接事项、进度或内部说明");
     d.fields->addRow("备注", notes);
     QObject::connect(d.ok, &QPushButton::clicked, &d, [&] {
@@ -394,7 +420,7 @@ bool assign(QWidget *w, int count, const Engineers &engineers, QString &electric
         due = deadline(date);
         plan = schedule.value();
         if ((electric.isEmpty() && mechanical.isEmpty() && due.isEmpty() && plan.start.isEmpty() &&
-             !plan.electricHours && !plan.mechanicalHours) ||
+             !plan.electricHours && !plan.mechanicalHours && !plan.guideHours) ||
             !personError(electric).isEmpty() || !personError(mechanical).isEmpty()) {
             info(&d, "检查人选", "请选择负责人或填写时间安排，每个专业限一位负责人。");
             return;

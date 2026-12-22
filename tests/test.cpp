@@ -138,6 +138,86 @@ void timingAndAnalysis(const Fields &fields) {
     check(!reset.mDone && reset.mechanicalFinished.isEmpty(),
           "reopened order has no stale completion timestamp");
 }
+void sharedGuideChanges(const Fields &fields) {
+    QTemporaryDir tmp;
+    const auto dir = tmp.path();
+    Store admin(fields), reader(fields);
+    admin.unlock(dir, "1234");
+    Engineers roster;
+    roster.addManual(" 张测试 ", "结构");
+    roster.addManual("乙", "电气", "112");
+    rejects([&] { roster.addManual("乙", "结构"); }, "manual duplicate name refused");
+    rejects([&] { roster.addManual("甲", "电气", "112"); }, "manual duplicate id refused");
+    rejects([&] { roster.addManual("甲、乙", "电气"); }, "manual names cannot contain multiple recipients");
+    rejects([&] { reader.saveEngineers(dir, {}, roster); }, "adding members requires admin");
+    admin.saveEngineers(dir, {}, roster);
+    auto staff = reader.scan(dir, true).engineers;
+    check(staff.names("结构") == QStringList{"张测试"} && staff.names("电气") == QStringList{"乙"} &&
+              staff.owner("张测试", "234") == "张测试" && staff.owner("乙", "777").isEmpty(),
+          "manual roster shared by role, id takes precedence");
+    Letter letter;
+    letter.title = "测试";
+    letter.body = "本地测试";
+    letter.recipients = QStringList{"张测试", "乙"};
+    admin.post(dir, letter, staff, "测试");
+    Mailbox mailbox;
+    check(mailbox.receive(dir, "234", "张测试").size() == 1 && mailbox.receive(dir, "112", "乙").size() == 1 &&
+              mailbox.receive(dir, "777", "乙").isEmpty(),
+          "manual recipients by name or verified id");
+    auto synced = staff.withDepartment({{"321", "新成员"}});
+    check(synced.names().size() == 3 && synced.names("结构") == staff.names("结构"),
+          "OA refresh keeps manual entries");
+    auto bound = synced.withDepartment({{"234", "张测试"}});
+    check(bound.names().size() == 2 && bound.entries.contains("234") &&
+              bound.names("结构") == staff.names("结构") && bound.owner("张测试", "235").isEmpty(),
+          "unique OA name binds id and keeps manual role");
+    rejects([&] { staff.withDepartment({{"12", "张测试"}, {"13", "张测试"}}); },
+            "ambiguous automatic binding refused");
+    Record r;
+    r.id = "8A-799";
+    r.order = {{"订单状态", "指南"}};
+    r.due = QDate::currentDate().addDays(-1).toString(Qt::ISODate);
+    r = admin.save(dir, r, WriteMode::SyncSheet, "测试");
+    auto start = QDateTime::currentDateTimeUtc().addDays(-2).toString(Qt::ISODateWithMs);
+    r.plan = {start, 1.5, 2.25};
+    check(r.awaitingDispatch && r.field("指南预计用时") == "3.75 小时", "automatic guide estimate from roles");
+    r.plan.guideHours = 6.25;
+    r.mDone = true;
+    r = admin.save(dir, r, WriteMode::EditGuide, "测试");
+    auto partial = r;
+    check(!partial.mechanicalFinished.isEmpty() && partial.fillVacancies("乙", "张测试") &&
+              partial.mechanical.isEmpty() && partial.state() == "编写中",
+          "batch skips unassigned completed role");
+    r.eDone = true;
+    r = admin.save(dir, r, WriteMode::EditGuide, "测试");
+    r = reader.scan(dir, true).items.first();
+    check(!r.awaitingDispatch && r.state() == "已完成" && r.mechanical.isEmpty() && r.electric.isEmpty() &&
+              !r.field("指南完成时间").isEmpty() && r.mechanicalFinished == partial.mechanicalFinished &&
+              r.plan.start == start && r.field("指南预计用时") == "6.25 小时",
+          "unassigned order completion recorded with estimate and timestamps");
+    auto stats = WorkAnalysis::calculate({r}, {}, QDate::currentDate());
+    check(stats.team.orders.late == 1 && stats.people.isEmpty(),
+          "unassigned completion contributes only to team");
+    auto form = r;
+    form.opinions = {{"订单组长初审", "旧"}, {"二次修改注释", "旧"}};
+    auto refresh = [&] { return admin.save(dir, form, WriteMode::UpdateExisting, "测试"); };
+    refresh();
+    form.opinions = {{"订单组长初审", "新"}, {"二次修改注释", "新"}};
+    auto alert = refresh();
+    check(alert.initialChanged && alert.commentChanged, "both alert kinds ready to ignore");
+    rejects([&] { reader.save(dir, alert, WriteMode::IgnoreChange, "成员"); }, "only admin can ignore");
+    rejects([&] { admin.save(dir, r, WriteMode::IgnoreChange, "管理员"); }, "stale ignore refused");
+    auto ignored = admin.save(dir, alert, WriteMode::IgnoreChange, "管理员");
+    check(!ignored.hasChanges() && ignored.electricFinished == r.electricFinished &&
+              ignored.mechanicalFinished == r.mechanicalFinished && ignored.plan.guideHours == 6.25 &&
+              ignored.due == r.due && ignored.opinions == alert.opinions &&
+              ignored.history.last().toObject().value("action").toString().contains("忽略") &&
+              mailbox.receive(dir, "112", "乙", true).size() == 1,
+          "ignoring preserves work and opinions with no new notice");
+    check(!refresh().hasChanges(), "same form does not relight ignored reminder");
+    form.opinions["二次修改注释"] = "再次更新";
+    check(refresh().commentChanged, "future changes alert again");
+}
 void localWorkbooks(const Fields &fields) {
     check(Endpoints::defaultWorkspace() ==
               "//192.168.2.36/产品开发中心/电机产品线/A_9产品支持组工作记录/3 售中工作/绕线组工作目录",
@@ -795,6 +875,7 @@ int main(int argc, char **argv) {
         auto raw = QJsonDocument::fromJson(bytes("examples/loadForm.json")).object();
         records(fields, raw);
         timingAndAnalysis(fields);
+        sharedGuideChanges(fields);
         localWorkbooks(fields);
         workbookFormats(fields);
         productionReviews(fields);

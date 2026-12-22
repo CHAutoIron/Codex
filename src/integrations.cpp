@@ -48,33 +48,78 @@ void Window::importPeople() {
                 message("人员名单未更改。");
                 return;
             }
-            Engineers next;
-            QHash<QString, int> counts;
-            for (auto name : people)
-                ++counts[name];
-            for (auto it = people.begin(); it != people.end(); ++it) {
-                auto name = it.value();
-                auto prior = engineers.entries.value(it.key()).toObject();
-                QString owner = counts[name] > 1 ? name + " (" + it.key() + ")" : name;
-                next.entries[it.key()] =
-                    QJsonObject{{"name", name}, {"owner", owner}, {"role", prior["role"].toString()}};
+            try {
+                classify(engineers.withDepartment(people));
+            } catch (const QString &reason) {
+                Dialogs::info(this, "人员导入", reason);
             }
-            classify(next);
         });
         status();
     });
+}
+
+void Window::addMember() {
+    if (demo || !requireAdmin())
+        return;
+    const auto prior = engineers;
+    QDialog dialog(this);
+    dialog.setWindowTitle("手动添加成员");
+    dialog.setMinimumWidth(440);
+    auto layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(22, 20, 22, 20);
+    layout->setSpacing(14);
+    layout->addWidget(label("手动添加成员", "heading"));
+    auto form = new QFormLayout;
+    auto name = new QLineEdit;
+    name->setObjectName("memberName");
+    name->setPlaceholderText("填写与登录 OA 一致的姓名");
+    auto id = new QLineEdit;
+    id->setObjectName("memberId");
+    id->setPlaceholderText("选填，建议绑定以识别收件人");
+    auto role = new QComboBox;
+    role->setObjectName("memberRole");
+    role->addItem("结构工程师", "结构");
+    role->addItem("电气工程师", "电气");
+    form->addRow("姓名", name);
+    form->addRow("OA 编号", id);
+    form->addRow("专业", role);
+    layout->addLayout(form);
+    auto hint = label(
+        "成员将保存到共享名单。未绑定编号时，按完整姓名匹配分工和站内消息。重名人员请从 OA 导入。", "muted");
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    auto actions = new QHBoxLayout;
+    auto cancel = button("取消"), save = button("添加成员", "", "primary");
+    save->setDefault(true);
+    actions->addStretch();
+    actions->addWidget(cancel);
+    actions->addWidget(save);
+    layout->addLayout(actions);
+    Engineers next = prior;
+    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    connect(save, &QPushButton::clicked, &dialog, [&] {
+        try {
+            next.addManual(name->text(), role->currentData().toString(), id->text());
+            dialog.accept();
+        } catch (const QString &error) {
+            Dialogs::info(&dialog, "无法添加成员", error);
+        }
+    });
+    if (dialog.exec() == QDialog::Accepted)
+        saveRoster(prior, next);
 }
 
 void Window::classify(Engineers next) {
     if (!requireAdmin())
         return;
     QDialog dialog(this);
+    const auto prior = engineers;
     dialog.setWindowTitle("产品部工程师分类");
     dialog.resize(500, 500);
     auto layout = new QVBoxLayout(&dialog);
     layout->addWidget(label(QString("产品部人员  ·  %1 人").arg(next.entries.size()), "heading"));
     auto hint = label(
-        "按 OA 编号保留已有分类。保存后共享名单将与表内人员一致。未分类人员不能指派为指南负责人。", "muted");
+        "保存后共享名单将与表内人员一致。手动成员可补填 OA 编号。未分类人员不能指派为指南负责人。", "muted");
     hint->setWordWrap(true);
     layout->addWidget(hint);
     auto table = new QTableWidget(next.entries.size(), 3);
@@ -87,7 +132,12 @@ void Window::classify(Engineers next) {
     for (int i = 0; i < ids.size(); ++i) {
         const auto row = next.entries.value(ids[i]).toObject();
         table->setItem(i, 0, new QTableWidgetItem(row.value("name").toString()));
-        table->setItem(i, 1, new QTableWidgetItem(ids[i]));
+        if (Engineers::localId(ids[i])) {
+            auto editor = new QLineEdit;
+            editor->setPlaceholderText("手动 · 可补填");
+            table->setCellWidget(i, 1, editor);
+        } else
+            table->setItem(i, 1, new QTableWidgetItem(ids[i]));
         auto role = new QComboBox;
         role->addItem("未分类", "");
         role->addItem("结构工程师", "结构");
@@ -98,17 +148,38 @@ void Window::classify(Engineers next) {
     layout->addWidget(table);
     auto save = button("保存分类", "", "primary");
     layout->addWidget(save, 0, Qt::AlignRight);
-    connect(save, &QPushButton::clicked, &dialog, &QDialog::accept);
-    if (dialog.exec() != QDialog::Accepted) {
+    connect(save, &QPushButton::clicked, &dialog, [&] {
+        Engineers draft = next;
+        for (int i = 0; i < ids.size(); ++i) {
+            auto original = ids[i];
+            auto row = next.entries.value(original).toObject();
+            row["role"] = qobject_cast<QComboBox *>(table->cellWidget(i, 2))->currentData().toString();
+            auto key = original;
+            if (auto editor = qobject_cast<QLineEdit *>(table->cellWidget(i, 1))) {
+                auto bound = editor->text().trimmed();
+                if (!bound.isEmpty()) {
+                    if (!numericId(bound) || bound.startsWith('0') || draft.entries.contains(bound)) {
+                        Dialogs::info(&dialog, "编号无效", "请填写未使用的正整数 OA 编号。");
+                        return;
+                    }
+                    draft.entries.remove(original);
+                    key = bound;
+                }
+            }
+            draft.entries[key] = row;
+        }
+        next = draft;
+        dialog.accept();
+    });
+    if (dialog.exec() == QDialog::Accepted)
+        saveRoster(prior, next);
+    else
         message("人员名单未更改。");
+}
+void Window::saveRoster(const Engineers &prior, const Engineers &next) {
+    if (!requireAdmin())
         return;
-    }
-    for (int i = 0; i < ids.size(); ++i) {
-        auto row = next.entries.value(ids[i]).toObject();
-        row["role"] = qobject_cast<QComboBox *>(table->cellWidget(i, 2))->currentData().toString();
-        next.entries[ids[i]] = row;
-    }
-    run([this, prior = engineers, next, path = dir] { store->saveEngineers(path, prior, next); },
+    run([this, prior, next, path = dir] { store->saveEngineers(path, prior, next); },
         [this, next](QString error) {
             if (!error.isEmpty()) {
                 Dialogs::info(this, "未保存分类", error);
@@ -116,7 +187,7 @@ void Window::classify(Engineers next) {
             }
             engineers = next;
             updateRows(workspaceRows);
-            message(QString("已保存 %1 名产品部人员的分类。").arg(next.entries.size()));
+            message(QString("共享名单已更新，共 %1 人。").arg(next.entries.size()));
         });
 }
 
