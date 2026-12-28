@@ -28,6 +28,7 @@ void Window::status() {
                                              : "自定义工作区");
     location->setToolTip(QDir::toNativeSeparators(dir));
     cancel->setVisible(batch || oa.busy());
+    refreshOne->setEnabled(admin && !batch && !oa.busy());
 }
 bool Window::ready() {
     if (closing)
@@ -440,23 +441,39 @@ void Window::ensureLogin(std::function<void()> action) {
     else
         login(action, true);
 }
-void Window::start(QStringList ids, bool updateAll) {
+void Window::start(QStringList ids) {
     if (!requireAdmin())
         return;
     queue.clear();
-    flagged = 0;
-    updatingAll = updateAll;
-    if (updateAll) {
-        // 按工作区快照逐条查询，不受筛选、排序或选中行影响。
+    for (const auto &id : std::as_const(ids))
+        queue.append({id, numericId(id) ? QString() : id, {}});
+    beginQueue(false);
+}
+
+void Window::updateReviews(const Record *one) {
+    if (!requireAdmin())
+        return;
+    queue.clear();
+    auto enqueue = [this](const Record &r) {
+        const auto mark = r.reviewNumber();
+        if (!mark.isEmpty())
+            queue.append({r.requestId.isEmpty() ? mark : r.requestId, mark,
+                          r.category() == ReviewType::Production ? r.id : QString()});
+    };
+    if (one)
+        enqueue(*one);
+    else
         for (const auto &r : std::as_const(model.items))
             if (batchReview(r.id))
-                queue.append({r.requestId.isEmpty() ? r.id : r.requestId, r.id});
-    } else {
-        for (const auto &id : std::as_const(ids))
-            queue.append({id, numericId(id) ? QString() : id});
-    }
+                enqueue(r);
+    beginQueue(true);
+}
+
+void Window::beginQueue(bool existing) {
     if (queue.isEmpty())
         return;
+    flagged = 0;
+    updating = existing;
     batch = true;
     stopping = false;
     index = 0;
@@ -474,7 +491,7 @@ void Window::advance() {
         batch = false;
         queue.clear();
         status();
-        if (!updatingAll) {
+        if (!updating) {
             finishReport(report);
             return;
         }
@@ -500,10 +517,11 @@ void Window::advance() {
         }
         auto result = std::make_shared<Record>();
         run(
-            [this, obj, rid, query, result, path = dir, who = me, updateAll = updatingAll] {
+            [this, obj, rid, query, result, path = dir, who = me, existing = updating] {
                 auto record = store->fields.parse(obj, rid, query.expected);
                 *result = store->save(path, record,
-                                      updateAll ? WriteMode::UpdateExisting : WriteMode::RefreshOA, who);
+                                      existing ? WriteMode::UpdateExisting : WriteMode::RefreshOA, who,
+                                      query.productionId);
             },
             [this, q, result](QString e) {
                 if (e.isEmpty()) {

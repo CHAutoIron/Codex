@@ -10,13 +10,16 @@ QString localTime(QString iso) {
 QString normalizeId(QString id) {
     return id.trimmed().toUpper();
 }
-bool batchReview(const QString &id) {
+static bool standardReview(const QString &id) {
     const auto mark = normalizeId(id);
     return mark.startsWith("8A") || mark.startsWith("8P") || mark.startsWith("PD");
 }
+bool batchReview(const QString &id) {
+    return standardReview(id) || reviewType(id) == ReviewType::Upgrade;
+}
 ReviewType reviewType(const QString &id) {
     const auto mark = normalizeId(id);
-    if (batchReview(mark) || mark.startsWith("MG-"))
+    if (standardReview(mark) || mark.startsWith("MG-"))
         return ReviewType::New;
     if (mark.startsWith("SCWT-"))
         return ReviewType::Production;
@@ -274,10 +277,20 @@ static QString extraOpinion(QString label) {
         return label;
     return {};
 }
+const QStringList &Record::trackedRoles() {
+    static const QStringList names{"电气负责人意见", "结构负责人意见"};
+    return names;
+}
 QString Record::changeTitle() const {
-    if (initialChanged && commentChanged)
-        return "订单组长初审、二次修改注释";
-    return commentChanged ? "二次修改注释" : "订单组长初审";
+    QStringList names;
+    if (initialChanged)
+        names << "订单组长初审";
+    if (commentChanged)
+        names << "二次修改注释";
+    for (const auto &name : trackedRoles())
+        if (previousRoles.contains(name))
+            names << name;
+    return names.join("、");
 }
 QString Record::revisionComment() const {
     for (const auto *obj : {&opinions, &demand})
@@ -410,6 +423,7 @@ QJsonObject Record::json() const {
                        {"变更前初审", previousInitial},
                        {"注释变更", commentChanged},
                        {"变更前注释", previousComment},
+                       {"变更前专业意见", previousRoles},
                        {"重新编写", reopened},
                        {"已同步订单状态", statusApplied},
                        {"待重新指派", awaitingDispatch},
@@ -528,7 +542,8 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
         for (auto it = opinionMap.begin(); it != opinionMap.end(); ++it) {
             auto id = it.value().toString();
             skip.insert(id);
-            if ((initialLabel(it.key()) || !extraOpinion(it.key()).isEmpty()) &&
+            if ((initialLabel(it.key()) || !extraOpinion(it.key()).isEmpty() ||
+                 Record::trackedRoles().contains(it.key())) &&
                 getField(data, id).isUndefined())
                 continue;
             auto v = value(getField(data, id), map.value(id).toObject(), id);
@@ -624,6 +639,10 @@ Record Fields::parse(QJsonObject obj, QString requestId, QString expected) const
         r.previousInitial = a.value("变更前初审").toString();
         r.commentChanged = a.value("注释变更").toBool();
         r.previousComment = a.value("变更前注释").toString();
+        const auto before = a.value("变更前专业意见").toObject();
+        for (const auto &name : Record::trackedRoles())
+            if (before.value(name).isString())
+                r.previousRoles.insert(name, before.value(name));
         r.reopened = a.value("重新编写").toBool();
         r.statusApplied = a.value("已同步订单状态").toBool();
         r.awaitingDispatch = a.value("待重新指派").toBool();

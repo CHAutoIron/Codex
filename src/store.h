@@ -60,7 +60,8 @@ class Store {
               const Record &task = {}) const;
     void checkRevision(const QString &dir, const Record &record) const;
     Snapshot scan(const QString &dir, bool force = false);
-    Record save(const QString &dir, Record record, WriteMode mode, const QString &operatorName);
+    Record save(const QString &dir, Record record, WriteMode mode, const QString &operatorName,
+                const QString &productionId = {});
     Report importRows(const Workbook &book, const QString &dir, const QString &actor);
     Report importWorkbook(const QByteArray &data, Sheet source, QString dir, QString actor);
     Report importFile(QString path, QString dir, QString actor, Sheet source = Sheet::Auto);

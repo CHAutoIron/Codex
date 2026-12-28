@@ -9,7 +9,7 @@ int main(int argc, char **argv) {
     if (!cache.isValid() || !Update::allowed("//192.168.2.36/发布") || Update::allowed("//other/share") ||
         Update::allowed("//192.168.2.36/share/../test"))
         return 2;
-    auto path = Update::latest(source, "0.5.1.0", cache.path());
+    auto path = Update::latest(source, "1.0.0.0", cache.path());
     if (!QFileInfo::exists(path) || !path.contains("AIOA-V" + version + "-" + Update::channel() + "/"))
         return 3;
     if (!Update::latest(cache.path(), version, cache.path()).isEmpty() ||

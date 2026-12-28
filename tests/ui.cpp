@@ -45,7 +45,7 @@ void settings(Window &w, QString action, bool login = false) {
         }
         bool version = false;
         for (auto label : modal->findChildren<QLabel *>())
-            version |= label->text().contains("V1.0.0.0") && label->text().contains("wzl");
+            version |= label->text().contains("V1.0.1.0") && label->text().contains("wzl");
         complete = version && findButton(modal, "手动添加成员") && findButton(modal, "自动升级设置") &&
                    findButton(modal, "打开工作目录") && findButton(modal, "接口维护") &&
                    findButton(modal, "导入产品部人员") && findButton(modal, "导出完整") &&
@@ -320,6 +320,7 @@ void testDelivery(const Fields &fields) {
     auto upgrade = record;
     upgrade.id = "PD-102";
     upgrade.electric = "甲";
+    upgrade.opinions["电气负责人意见"] = "电气评审";
     upgrade.demand["二次修改注释"] = "旧注释";
     upgrade.order["业务经理"] = "王测试";
     upgrade.requestId = "712";
@@ -346,8 +347,8 @@ void testDelivery(const Fields &fields) {
     require(server.listen(QHostAddress::LocalHost, 0), "local notification server");
     const auto site = "http://127.0.0.1:" + QString::number(server.serverPort());
     qputenv("OA_BASE_URL", site.toUtf8());
-    int forms = 0;
-    bool cancelReminder = false, readOffline = false, unexpectedRequest = false;
+    int forms = 0, upgradeForms = 0;
+    bool pageOpened = false, cancelReminder = false, readOffline = false, unexpectedRequest = false;
     serveMock(server, [&](const QByteArray &path, const QByteArray &head, const QByteArray &body,
                           QByteArray &response, QByteArray &cookie, int &http) {
         if (path.endsWith("getLoginForm"))
@@ -355,6 +356,12 @@ void testDelivery(const Fields &fields) {
         else if (path.endsWith("checkLogin")) {
             response = R"({"loginstatus":true})";
             cookie = "Set-Cookie: OA=test; Path=/\r\n";
+        } else if (path.endsWith("loadForm") && body.contains("requestid=717")) {
+            ++forms;
+            ++upgradeForms;
+            response = upgradeForms == 1
+                ? R"({"maindata":{"field10433":{"value":"MGSJ-217"},"field10800":{"value":"电气旧"},"field10801":{"value":"结构旧"}}})"
+                : R"({"maindata":{"field10433":{"value":"MGSJ-217"},"field10800":{"value":"电气新"},"field10801":{"value":"结构新"}}})";
         } else if (path.endsWith("loadForm") && body.contains("requestid=710")) {
             ++forms;
             response =
@@ -412,6 +419,11 @@ void testDelivery(const Fields &fields) {
         auto dialog = QApplication::activeModalWidget();
         if (!dialog)
             return;
+        if (dialog->objectName() == "reviewBrowser") {
+            pageOpened = dialog->windowTitle().contains(record.id);
+            dialog->close();
+            return;
+        }
         auto inputs = dialog->findChildren<QLineEdit *>();
         if (auto input = qobject_cast<QInputDialog *>(dialog)) {
             input->setTextValue("1234");
@@ -495,6 +507,18 @@ void testDelivery(const Fields &fields) {
     mail->click();
     require(readOffline && until([&] { return mail->text() == "消息"; }),
             "member reads and acknowledges notification");
+    auto link = w.findChild<QLabel *>("reviewLink");
+    auto refresh = w.findChild<QPushButton *>("refreshReview");
+    require(link && link->text().contains("href=") && refresh && !refresh->isVisible(),
+            "members see an OA hyperlink without update permission");
+    auto before = initial.scan(workspace.path(), true).items;
+    link->linkActivated("review");
+    require(until([&] { return pageOpened; }) && loginDialogs == 1 && forms == 1,
+            "member opens review with existing OA session without a new login");
+    auto after = initial.scan(workspace.path(), true).items;
+    require(before.size() == after.size() && std::equal(before.cbegin(), before.cend(), after.cbegin(),
+                [](const Record &x, const Record &y) { return x.revision == y.revision; }),
+            "viewing a review does not update the workspace");
     driver.stop();
     auto business = w.findChild<QLineEdit *>("businessSearch");
     business->setText("王测试");
@@ -538,7 +562,7 @@ void testDelivery(const Fields &fields) {
             "production table displays the parsed review and original description");
     bool shown = false, detailsOrdered = false;
     for (auto l : w.findChildren<QLabel *>())
-        shown |= l->text() == "8A01-20260809-007";
+        shown |= l->property("mark").toString() == "8A01-20260809-007";
     for (auto l : tabs->findChildren<QTextBrowser *>()) {
         auto text = l->toPlainText();
         qsizetype pos = 0;
@@ -606,8 +630,8 @@ void testDelivery(const Fields &fields) {
     driver.stop();
     settings(w, "更新评审");
     driver.start(30);
-    require(until([&] { return changed->text().endsWith("2"); }, 10000) && forms == 2 && !unexpectedRequest,
-            "refresh updates hidden 8A and PD, skips upgrade and production");
+    require(until([&] { return changed->text().endsWith("2"); }, 10000) && forms == 3 && upgradeForms == 1 &&
+                !unexpectedRequest, "refresh updates hidden 8A, PD and MGSJ, skips production");
     changed->click();
     require(search->text().isEmpty(), "change list opens across search filters");
     auto reopen = findButton(&w, "指南已下");
@@ -650,6 +674,26 @@ void testDelivery(const Fields &fields) {
     require(until([&] { return changed->text().endsWith("0"); }) && !unexpectedRequest &&
                 box.receive(workspace.path(), "31", "乙").size() == 2 && table->model()->rowCount() == 0,
             "persisting the reminder clears the highlight");
+    findButton(&w, "指南编写")->click();
+    for (int i = 0; i < table->model()->rowCount(); ++i)
+        if (table->model()->index(i, 0).data().toString() == record.id)
+            table->selectRow(i);
+    findButton(&w, "指南升级")->click();
+    require(table->model()->rowCount() == 1 && refresh->isVisible() && refresh->isEnabled(),
+            "admin has a single-review refresh button for upgrades");
+    refresh->click();
+    require(until([&] { return changed->text().endsWith("1"); }) && forms == 4 && upgradeForms == 2 &&
+                table->currentIndex().data() == skipped.id && tabs->currentIndex() == 4,
+            "single upgrade refresh only fetches selected request and keeps selection");
+    auto roleCompare = findButton(&w, "共 2 项变更");
+    require(roleCompare && roleCompare->isVisible(), "two professional changes offer a comparison");
+    roleCompare->click();
+    auto diff = qobject_cast<QTextBrowser *>(tabs->currentWidget())->toPlainText();
+    require(diff.contains("电气旧") && diff.contains("电气新") && diff.contains("结构旧") &&
+                diff.contains("结构新"), "professional changes show before and after values");
+    tabs->setCurrentIndex(4);
+    findButton(&w, "一键忽略本次变更")->click();
+    require(until([&] { return changed->text().endsWith("0"); }), "single professional change ignored");
     findButton(&w, "指南编写")->click();
     for (int i = 0; i < table->model()->rowCount(); ++i)
         if (table->model()->index(i, 0).data().toString() == record.id)
@@ -749,7 +793,7 @@ int main(int argc, char **argv) {
                 "admin sees full category");
         bool version = false;
         for (auto label : w.findChildren<QLabel *>())
-            version |= label->text().contains("V1.0.0.0") || label->text().contains("wzl");
+            version |= label->text().contains("V1.0.1.0") || label->text().contains("wzl");
         require(!version && QLocale().name() == "zh_CN" && w.windowTitle().contains("AIOA · 智能自动化办公"),
                 "simplified Chinese, office title and version hidden from main view");
         for (auto title : {"售前需求", "售后工作", "优化工作"}) {

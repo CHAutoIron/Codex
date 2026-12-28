@@ -408,6 +408,61 @@ void initialReviews(const Fields &fields) {
     check(sync(upgrade).category() == ReviewType::New && db.scan(path, true).items.size() == 2,
           "reopened upgrade stays in writing after refresh with no duplicate");
 }
+void professionalChanges(const Fields &fields) {
+    QTemporaryDir root;
+    Store db(fields);
+    db.unlock(root.path(), "1234");
+    auto obj = QJsonDocument::fromJson(R"({
+        "maindata":{"field10433":{"value":"MGSJQ-11"},"field10800":{"value":"原电气"},
+        "field10801":{"value":"原结构"},"field10798":{"value":"旧初审"}}})").object();
+    auto save = [&](WriteMode mode = WriteMode::UpdateExisting) {
+        return db.save(root.path(), fields.parse(obj, "777"), mode, "测试");
+    };
+    const auto baseline = save(WriteMode::RefreshOA);
+    check(!baseline.hasChanges() && baseline.category() == ReviewType::Upgrade &&
+              batchReview(baseline.id), "first MGSJ form is a baseline and stays in upgrades");
+    auto data = obj.value("maindata").toObject();
+    data["field10800"] = QJsonObject{{"value", " <p>原电气</p> "}};
+    data.remove("field10801");
+    obj["maindata"] = data;
+    auto r = save();
+    check(!r.hasChanges() && r.opinions["结构负责人意见"] == "原结构",
+          "formatting and a missing professional opinion do not trigger a change or erase text");
+    data["field10800"] = QJsonObject{{"value", "改电气"}};
+    obj["maindata"] = data;
+    r = save();
+    check(r.hasChanges() && r.changeTitle() == "电气负责人意见" &&
+              r.previousRoles.value("电气负责人意见") == "原电气", "electrical change in isolation");
+    data["field10800"] = QJsonObject{{"value", "再改电气"}};
+    data["field10801"] = QJsonObject{{"value", ""}};
+    data["field10798"] = QJsonObject{{"value", "新初审"}};
+    obj["maindata"] = data;
+    save();
+    r = db.scan(root.path(), true).items.first();
+    check(r.previousRoles.value("电气负责人意见") == "原电气" &&
+              r.previousRoles.value("结构负责人意见") == "原结构" &&
+              r.opinions["结构负责人意见"] == "" && r.initialChanged,
+          "pending changes retain the first baseline and survive an explicit clear and disk reload");
+    auto cleared = db.save(root.path(), r, WriteMode::IgnoreChange, "测试");
+    check(!cleared.hasChanges() && !save().hasChanges(), "ignore clears professional changes until next edit");
+    data["field10801"] = QJsonObject{{"value", "重新填写"}};
+    obj["maindata"] = data;
+    r = save();
+    check(r.hasChanges() && r.changeTitle() == "结构负责人意见" &&
+              r.previousRoles.contains("结构负责人意见"), "structural change from blank is tracked");
+    Record production;
+    production.id = "SCWT-111";
+    production.demand = {{"评审信息", "型号：MGSJQ-11"}, {"序列号", "1"}};
+    db.save(root.path(), production, WriteMode::New, "测试");
+    auto input = fields.parse(obj, "777");
+    auto linked = db.save(root.path(), input, WriteMode::UpdateExisting, "测试", production.id);
+    check(linked.id == production.id && linked.reviewNumber() == input.id && linked.demand["序列号"] == "1" &&
+              linked.requestId == "777" && db.scan(root.path(), true).items.size() == 2,
+          "single linked production refresh preserves the original row and worksheet fields");
+    input.id = "8A-123";
+    rejects([&] { db.save(root.path(), input, WriteMode::UpdateExisting, "测试", production.id); },
+            "production reference mismatch rejected");
+}
 void commentsAndMail(const Fields &fields) {
     QTemporaryDir tmp;
     auto dir = tmp.path();
@@ -416,9 +471,9 @@ void commentsAndMail(const Fields &fields) {
     Record pd;
     pd.id = "pd-42";
     check(pd.category() == ReviewType::New && pd.requirement() == "绕线" && batchReview(pd.id) &&
-              batchReview("8A1") && batchReview("8p2") && !batchReview("MG-12") && !batchReview("MGSJ-123") &&
+              batchReview("8A1") && batchReview("8p2") && !batchReview("MG-12") && batchReview("mgsjQ-123") &&
               !batchReview("SCWT-8A"),
-          "PD defaults to winding and only 8A, 8P and PD are refreshed");
+          "batch refresh includes 8A, 8P, PD and MGSJ but not MG- or production keys");
     pd.kind = "性能";
     check(pd.requirement() == "性能", "manual type overrides PD default");
     auto obj = QJsonDocument::fromJson(R"({"tableInfo":{"main":{"fieldinfomap":{
@@ -831,6 +886,18 @@ void probe(const Fields &fields, QJsonObject form, QString key) {
     wait();
     if (!error.isEmpty())
         throw error;
+    const auto page = client.reviewPage("812345");
+    bool includesSession = false;
+    for (const auto &cookie : page.cookies)
+        includesSession |= cookie.name() == "OA" && cookie.value() == "verified" && cookie.isHttpOnly();
+    check(includesSession && page.url.toString() == address +
+              "/spa/workflow/static4form/index.html#/main/workflow/req?requestid=812345&ismonitor=1" &&
+              Endpoints::requestId(page.url.toString()) == "812345",
+          "review page carries authenticated HttpOnly session separately from URL");
+    check(page.allows(QUrl(address + "/api/data")) && !page.allows(QUrl("https://foreign.example.test/")) &&
+              !page.allows(QUrl("http://127.0.0.1:1")) && !page.allows(QUrl("file:///tmp/a")) &&
+              !page.allows(QUrl("https" + address.mid(4))) && client.reviewPage("1&token=test").url.isEmpty(),
+          "review browser restricts origin, scheme, port and request id");
     bool blocked = false;
     client.attachment("https://foreign.example.test/weaver/weaver.file.FileDownload?fileid=1",
                       [&](QByteArray, QString e) { blocked = !e.isEmpty(); });
@@ -864,6 +931,7 @@ void probe(const Fields &fields, QJsonObject form, QString key) {
     wait();
     check(!error.isEmpty() && !client.online() && forms == 5 && loginCount == 3,
           "permanent 401 stops after one retry");
+    check(client.reviewPage("812345").cookies.isEmpty(), "expired sessions cannot open a review page");
 }
 } // namespace
 int main(int argc, char **argv) {
@@ -880,6 +948,7 @@ int main(int argc, char **argv) {
         workbookFormats(fields);
         productionReviews(fields);
         initialReviews(fields);
+        professionalChanges(fields);
         commentsAndMail(fields);
         upgrades(fields);
         accessTests(fields);

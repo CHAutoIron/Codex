@@ -145,7 +145,7 @@ void Window::addCategories(QHBoxLayout *row) {
     add(ReviewType::Upgrade, "指南升级", "评审号以 MGSJ 开头");
     add(ReviewType::Production, "生产问题升级", "工艺要求升级的指南");
     add(ReviewType::All, "所有指南", "包括其他前缀的历史评审");
-    add(ReviewType::Changed, "评审变更", "订单组长初审或二次修改注释已变更");
+    add(ReviewType::Changed, "评审变更", "订单组长初审、二次修改注释、电气或结构负责人意见已变更");
     categories->button(int(ReviewType::New))->setChecked(true);
     connect(categories, &QButtonGroup::idClicked, this, [this](int id) {
         if (id == int(ReviewType::Changed)) {

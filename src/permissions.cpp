@@ -133,7 +133,7 @@ void Window::adminSettings() {
         7, 0, "更新评审", "refresh",
         [this] {
             navigation->button(1)->click();
-            ensureLogin([this] { start({}, true); });
+            ensureLogin([this] { updateReviews(); });
         },
         !demo && std::any_of(model.items.cbegin(), model.items.cend(),
                              [](const Record &r) { return batchReview(r.id); }));

@@ -162,7 +162,7 @@ QWidget *Window::reviewPage() {
     connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { showDetails(); });
     connect(table->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] { showDetails(); });
     connect(copy, &QPushButton::clicked, this, [this] {
-        QApplication::clipboard()->setText(number->text());
+        QApplication::clipboard()->setText(number->property("mark").toString());
         message("已复制评审单号。");
     });
     bindReviewShortcuts(page);
@@ -307,9 +307,23 @@ QWidget *Window::reviewDetails() {
     auto name = new QHBoxLayout;
     name->addWidget(number, 1);
     name->addWidget(copy);
+    name->addWidget(refreshOne);
+    refreshOne->setObjectName("refreshReview");
+    refreshOne->setToolTip("只更新当前评审的 OA 内容");
+    connect(refreshOne, &QPushButton::clicked, this, [this] {
+        const auto rows = selected();
+        if (demo || !requireAdmin() || rows.size() != 1 || rows.first().reviewNumber().isEmpty())
+            return;
+        ensureLogin([this, record = rows.first()] { updateReviews(&record); });
+    });
     detail->addLayout(name);
     number->setWordWrap(true);
-    number->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    number->setObjectName("reviewLink");
+    number->setStyleSheet("color:#2454c6;font-size:14px;font-weight:600;");
+    number->setTextFormat(Qt::RichText);
+    number->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    number->setOpenExternalLinks(false);
+    connect(number, &QLabel::linkActivated, this, [this] { openReview(); });
     customer->setWordWrap(true);
     customer->setMaximumHeight(58);
     customer->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -516,16 +530,22 @@ void Window::showDetails() {
     remind->setEnabled(changed && admin && !demo);
     if (changed) {
         const auto &record = rows.first();
-        if (number->text() != record.id || newlyVisible)
+        if (number->property("rowId").toString() != record.id || newlyVisible)
             tabs->setCurrentIndex(4);
-        compare->setText(record.changeTitle() + "已变更 · 查看对比");
-        compare->setToolTip("点击查看变更前后的评审意见");
+        const auto title = record.changeTitle();
+        compare->setText(title.contains("、") ? QString("共 %1 项变更 · 查看对比").arg(title.count("、") + 1)
+                                             : title + "已变更 · 查看对比");
+        compare->setToolTip(title + "已变更，点击查看前后对比");
     }
     files->clear();
     tabs->setTabText(2, "附件");
     viewFile->setEnabled(false);
     copy->setEnabled(n > 0);
+    refreshOne->setVisible(admin && !demo && n == 1 && !rows.first().reviewNumber().isEmpty());
     if (rows.isEmpty()) {
+        number->setProperty("rowId", {});
+        number->setProperty("mark", {});
+        number->setToolTip({});
         number->setText("指南详情");
         customer->setText("尚未选择评审");
         owners->setMinimumHeight(0);
@@ -554,8 +574,13 @@ void Window::showDetails() {
         viewFile->setText(reviewType(r.id) == ReviewType::Production ? "暂无附件" : "暂无附件，可更新评审");
     noteView->setPlainText(r.note);
     const auto mark = r.reviewNumber();
-    number->setText(mark.isEmpty() ? "未提供评审单号" : mark);
-    number->setToolTip(html(mark));
+    const bool link = n == 1 && !demo && !mark.isEmpty();
+    number->setProperty("rowId", r.id);
+    number->setProperty("mark", mark);
+    number->setText(link ? "<a href='review' style='color:#2454c6'>" + mark.toHtmlEscaped() + "</a>"
+                         : mark.isEmpty() ? QString("未提供评审单号") : mark.toHtmlEscaped());
+    number->setToolTip(link ? "用当前 OA 登录会话打开评审网页" : html(mark));
+    copy->setEnabled(!mark.isEmpty());
     copy->setEnabled(!mark.isEmpty());
     customer->setText(r.customer.isEmpty() ? "未提供客户名称" : r.customer);
     customer->setToolTip(html(r.customer));
@@ -613,6 +638,9 @@ void Window::showDetails() {
         compareField("订单组长初审", r.previousInitial, r.initialOpinion());
     if (r.commentChanged)
         compareField("二次修改注释", r.previousComment, r.revisionComment());
+    for (const auto &name : Record::trackedRoles())
+        if (r.previousRoles.contains(name))
+            compareField(name, r.previousRoles.value(name).toString(), joinValue(r.opinions.value(name)));
     auto rest = r.opinions;
     for (auto name : {"已与研发确认信息内容", "行业特殊需求", "二次修改注释", "电气负责人意见"})
         if (rest.contains(name)) {

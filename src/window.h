@@ -48,6 +48,7 @@ class Window final : public QMainWindow {
     void updateIdentity(QString name = {}, QString id = {});
     void importPeople();
     void maintain();
+    void openReview();
     void openFile();
     void showFile(QString name, QByteArray data);
     std::shared_ptr<Store> store;
@@ -75,15 +76,16 @@ class Window final : public QMainWindow {
     QTextBrowser *demand = new QTextBrowser, *opinions = new QTextBrowser, *history = new QTextBrowser;
     QPushButton *auth = button("登录 OA", "user", "accent"),
                 *identity = button("管理员登录", "settings", "flat"),
+                *refreshOne = button("更新", "refresh", "accent"),
                 *edit = button("编辑分工", "edit", "accent"), *copy = button("", "copy", "flat"),
                 *cancel = button("停止", "", "flat"), *notify = button("通知", "", "primary");
     QSystemTrayIcon *tray = nullptr;
     QTimer timer;
     struct Query {
-        QString input, expected;
+        QString input, expected, productionId;
     };
     QList<Query> queue;
-    bool updatingAll = false;
+    bool updating = false;
     int flagged = 0;
     int index = 0;
     Report report;
@@ -147,7 +149,9 @@ class Window final : public QMainWindow {
     void pasteSheet();
     void exportSelected(bool ai);
     QList<Record> selected() const;
-    void start(QStringList ids = {}, bool updateAll = false);
+    void start(QStringList ids);
+    void updateReviews(const Record *one = nullptr);
+    void beginQueue(bool existing);
     void advance();
     void status();
     bool ready();

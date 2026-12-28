@@ -3,6 +3,12 @@
 #include <QtNetwork>
 #include <functional>
 
+struct ReviewPage {
+    QUrl url;
+    QList<QNetworkCookie> cookies;
+    bool allows(const QUrl &target) const;
+};
+
 class OaClient final : public QObject {
   public:
     using Done = std::function<void(QString)>;
@@ -28,6 +34,7 @@ class OaClient final : public QObject {
     void profile(std::function<void(QString, QString, QString)> cb);
     void department(PeopleResult cb);
     void attachment(QString link, Download cb);
+    ReviewPage reviewPage(QString requestId) const;
     void logout();
     void cancel();
     void shutdown();

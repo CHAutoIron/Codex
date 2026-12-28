@@ -2,7 +2,7 @@
 
 QString GuideNotice::title() const {
     if (upgradeReminder)
-        return change + "变更 · " + reviewId;
+        return change + "变更 · " + (productionNumber.isEmpty() ? reviewId : productionNumber);
     switch (reopened ? ReviewType::New : reviewType(reviewId)) {
     case ReviewType::Upgrade:
         return "指南升级任务 · " + reviewId;
@@ -16,7 +16,8 @@ QString GuideNotice::title() const {
 QString GuideNotice::content() const {
     if (upgradeReminder)
         return QString("评审单 %1 的%4已变更，请按最新意见升级%2指南。截止日期：%3。")
-            .arg(reviewId, roles, due.isEmpty() ? "未设置" : due, change);
+            .arg(productionNumber.isEmpty() ? reviewId : productionNumber, roles,
+                 due.isEmpty() ? "未设置" : due, change);
     auto type = reopened ? ReviewType::New : reviewType(reviewId);
     auto action = type == ReviewType::Upgrade      ? "请升级评审单"
                   : type == ReviewType::Production ? "请升级生产任务"
@@ -30,7 +31,7 @@ QList<GuideNotice> GuideNotice::pending(const Record &r, bool upgradeReminder) {
     QList<GuideNotice> notices;
     QStringList people = ownersOf(r.electric) + ownersOf(r.mechanical);
     people.removeDuplicates();
-    // 初审变更需通知全部已指派人员，包括已勾选完成但尚未下发的指南。
+    // 评审变更需通知全部已指派人员，包括已勾选完成但尚未下发的指南。
     auto work = r;
     if (upgradeReminder)
         work.eDone = work.mDone = false;

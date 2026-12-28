@@ -26,6 +26,27 @@ QString OaClient::originFor(QString text) {
         return {};
     return url.toString(QUrl::RemovePath | QUrl::FullyEncoded);
 }
+bool ReviewPage::allows(const QUrl &target) const {
+    const int port = url.scheme() == "https" ? 443 : 80;
+    return url.isValid() && !url.host().isEmpty() && target.isValid() && target.userInfo().isEmpty() &&
+           target.scheme() == url.scheme() && target.host() == url.host() && target.port(port) == url.port(port);
+}
+
+ReviewPage OaClient::reviewPage(QString requestId) const {
+    const auto path = Endpoints::path("reviewPage");
+    if (!signedIn || !numericId(requestId) || path.isEmpty())
+        return {};
+    ReviewPage page;
+    page.url = QUrl(origin + path);
+    page.url.setFragment("/main/workflow/req?requestid=" + requestId + "&ismonitor=1");
+    // Some OA sessions scope authentication cookies to the API rather than the HTML page.
+    for (const auto &url : {page.url, QUrl(origin + Endpoints::path("form")),
+                            QUrl(origin + Endpoints::path("user"))})
+        for (const auto &cookie : net.cookieJar()->cookiesForUrl(url))
+            if (!page.cookies.contains(cookie))
+                page.cookies << cookie;
+    return page;
+}
 void OaClient::clearSession() {
     net.clearAccessCache();
     net.setCookieJar(new QNetworkCookieJar(&net));

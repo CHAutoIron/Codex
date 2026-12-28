@@ -1,6 +1,7 @@
 #include "window.h"
 #include "dialogs.h"
 #include "endpoints.h"
+#include "reviewbrowser.h"
 
 void Window::updatePeople() {
     QSignalBlocker guard(personFilter);
@@ -263,6 +264,41 @@ void Window::maintain() {
     dialog.exec();
 }
 
+void Window::openReview() {
+    const auto rows = selected();
+    if (demo || !ready() || rows.size() != 1)
+        return;
+    const auto &r = rows.first();
+    const auto mark = r.reviewNumber();
+    if (mark.isEmpty())
+        return;
+    ensureLogin([this, mark, id = r.requestId] {
+        message("正在核对评审号与 OA 会话…");
+        // Validate identity and authorization without writing the shared record.
+        oa.fetch(id.isEmpty() ? mark : id, [this, mark](QJsonObject obj, QString rid, QString error) {
+            status();
+            if (error.isEmpty()) {
+                try {
+                    store->fields.parse(obj, rid, mark);
+                } catch (const QString &e) {
+                    error = e;
+                }
+            }
+            if (!error.isEmpty()) {
+                message(error);
+                return;
+            }
+            const auto page = oa.reviewPage(rid);
+            if (!page.url.isValid() || page.cookies.isEmpty()) {
+                message("未取得评审网页地址或有效的 OA 会话，请检查接口设置并重新登录。");
+                return;
+            }
+            message("已核对评审 " + mark);
+            showReviewBrowser(this, mark, page);
+        });
+        status();
+    });
+}
 void Window::openFile() {
     if (!ready() || demo)
         return;
@@ -274,12 +310,12 @@ void Window::openFile() {
     auto file = r.attachments.at(index);
     ensureLogin([this, file, r] {
         message("正在获取最新附件授权…");
-        oa.fetch(r.requestId.isEmpty() ? r.id : r.requestId,
+        oa.fetch(r.requestId.isEmpty() ? r.reviewNumber() : r.requestId,
                  [this, file, r](QJsonObject obj, QString id, QString error) {
                      status();
                      if (error.isEmpty()) {
                          try {
-                             store->fields.parse(obj, id, r.id);
+                             store->fields.parse(obj, id, r.reviewNumber());
                          } catch (const QString &e) {
                              error = e;
                          }

@@ -12,6 +12,7 @@ const QList<Route> &routes() {
                                    {"monitor", "流程查询", "/api/workflow/monitor/getSessionkey"},
                                    {"table", "人员与流程列表", "/api/ec/dev/table/datas"},
                                    {"form", "表单与附件清单", "/api/workflow/reqform/loadForm"},
+                                   {"reviewPage", "评审网页", "/spa/workflow/static4form/index.html"},
                                    {"download", "附件下载", "/weaver/weaver.file.FileDownload"}};
     return list;
 }

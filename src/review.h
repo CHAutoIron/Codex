@@ -37,8 +37,11 @@ struct Record {
     bool manualDue = false, manualElectric = false, manualMechanical = false;
     bool initialChanged = false, commentChanged = false, reopened = false;
     QString previousInitial, previousComment;
+    // Presence of a key also represents a change from a previously blank opinion.
+    QJsonObject previousRoles;
+    static const QStringList &trackedRoles();
     bool hasChanges() const {
-        return initialChanged || commentChanged;
+        return initialChanged || commentChanged || !previousRoles.isEmpty();
     }
     QString changeTitle() const;
     QString revisionComment() const;

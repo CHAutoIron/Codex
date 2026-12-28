@@ -122,7 +122,8 @@ Snapshot Store::scan(const QString &dir, bool force) {
     });
     return out;
 }
-Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &actor) {
+Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &actor,
+                   const QString &productionId) {
     access.require(dir);
     r.id = normalizeId(r.id);
     r.electric = r.electric.trimmed();
@@ -131,7 +132,10 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
         throw reason;
     if (dir.isEmpty() || !QDir(dir).exists())
         throw QString("工作区无法使用，未写入。");
-    auto path = QDir(dir).filePath(filename(r.id));
+    if (!productionId.isEmpty() &&
+        (mode != WriteMode::UpdateExisting || reviewType(productionId) != ReviewType::Production))
+        throw QString("无效的生产问题关联。");
+    auto path = QDir(dir).filePath(filename(productionId.isEmpty() ? r.id : productionId));
     QLockFile lock(path + ".lock");
     lock.setStaleLockTime(0);
     if (!lock.tryLock(1800))
@@ -170,6 +174,7 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
             disk.previousInitial.clear();
             disk.commentChanged = false;
             disk.previousComment.clear();
+            disk.previousRoles = {};
         } else if (mode == WriteMode::EditGuide) {
             if (disk.revision != r.revision)
                 throw QString("其他人已修改此单，未覆盖新版本。请重新读取后再编辑。");
@@ -298,11 +303,36 @@ Record Store::save(const QString &dir, Record r, WriteMode mode, const QString &
                 disk.commentChanged = true;
                 changes << "二次修改注释内容变更";
             }
+            for (const auto &name : Record::trackedRoles()) {
+                if (!r.opinions.contains(name)) {
+                    if (disk.opinions.contains(name))
+                        r.opinions.insert(name, disk.opinions.value(name));
+                    continue;
+                }
+                const auto before = joinValue(disk.opinions.value(name));
+                const auto after = joinValue(r.opinions.value(name));
+                if ((!disk.fetched.isEmpty() || disk.opinions.contains(name)) &&
+                    before.simplified() != after.simplified()) {
+                    if (!disk.previousRoles.contains(name))
+                        disk.previousRoles.insert(name, before);
+                    changes << name + "内容变更";
+                }
+            }
             // 表单未返回字段时保留旧值，明确返回空值时才清空。
             for (auto name : {"已与研发确认信息内容", "行业特殊需求", "二次修改注释"})
                 if (!r.opinions.contains(name) && disk.opinions.contains(name))
                     r.opinions.insert(name, disk.opinions.value(name));
             disk.attachments = r.attachments;
+            if (disk.category() == ReviewType::Production) {
+                // Keep the production row and its original worksheet columns independent of the OA form.
+                if (disk.id != productionId || disk.reviewNumber().isEmpty() || disk.reviewNumber() != r.id)
+                    throw QString("生产问题关联的评审号已改变，请刷新后重试。");
+                for (const auto &name : Record::productionFields()) {
+                    r.demand.remove(name);
+                    if (disk.demand.contains(name))
+                        r.demand.insert(name, disk.demand.value(name));
+                }
+            }
             disk.demand = r.demand;
             disk.opinions = r.opinions;
             disk.requestId = r.requestId;
